@@ -156,15 +156,31 @@ function getAttemptMetrics(attempt: ExamAttempt, exam: Exam) {
 
   exam.questions.forEach((q) => {
     const ans = attempt.answers.find(a => a.questionId === q.id);
-    if (!ans || ans.selectedAnswer === null) return;
+    const isAudio = ['text-audio', 'audio-text', 'audio-audio'].includes(q.type);
+    const hasAttempted = isAudio
+      ? Boolean(ans?.audioAnswer || ans?.textAnswer || ans?.evaluation || ans?.obtainedMarks !== undefined)
+      : Boolean(ans && ans.selectedAnswer !== null);
+
+    if (!hasAttempted) return;
 
     attempted++;
-    if (ans.selectedAnswer === q.correctAnswer) {
-      correct++;
-      obtainedMarks += q.marks || 1;
+    if (isAudio) {
+      const isCorrect = Boolean(ans?.isCorrect || (ans?.obtainedMarks && ans.obtainedMarks > 0));
+      if (isCorrect) {
+        correct++;
+        obtainedMarks += ans?.obtainedMarks !== undefined ? ans.obtainedMarks : (q.marks || 1);
+      } else {
+        wrong++;
+        obtainedMarks -= q.negativeMarks ?? examNegativeMarks;
+      }
     } else {
-      wrong++;
-      obtainedMarks -= q.negativeMarks ?? examNegativeMarks;
+      if (ans && ans.selectedAnswer === q.correctAnswer) {
+        correct++;
+        obtainedMarks += q.marks || 1;
+      } else {
+        wrong++;
+        obtainedMarks -= q.negativeMarks ?? examNegativeMarks;
+      }
     }
   });
 
@@ -501,20 +517,29 @@ export async function exportExamResultsToExcel(
     // Add question indicators with color coding
     exam.questions.forEach((q) => {
       const ans = attempt?.answers.find(a => a.questionId === q.id);
-      const isUnattempted = ans === undefined || ans.selectedAnswer === null;
+      const isAudio = ['text-audio', 'audio-text', 'audio-audio'].includes(q.type);
+      const isUnattempted = isAudio
+        ? !(ans && (ans.audioAnswer || ans.textAnswer || ans.evaluation || ans.obtainedMarks !== undefined))
+        : (ans === undefined || ans.selectedAnswer === null);
 
       if (isUnattempted) {
         unattemptedCount++;
         questionStatuses.push('U');
         questionTimes.push('0');
-      } else if (ans && ans.selectedAnswer === q.correctAnswer) {
-        correctCount++;
-        questionStatuses.push('C');
-        questionTimes.push(String(getQuestionTimeSeconds(ans, fallbackPerQuestionSec)));
       } else {
-        wrongCount++;
-        questionStatuses.push('W');
-        questionTimes.push(String(getQuestionTimeSeconds(ans, fallbackPerQuestionSec)));
+        const isCorrect = isAudio
+          ? Boolean(ans?.isCorrect || (ans?.obtainedMarks && ans.obtainedMarks > 0))
+          : Boolean(ans && ans.selectedAnswer === q.correctAnswer);
+
+        if (isCorrect) {
+          correctCount++;
+          questionStatuses.push('C');
+          questionTimes.push(String(getQuestionTimeSeconds(ans, fallbackPerQuestionSec)));
+        } else {
+          wrongCount++;
+          questionStatuses.push('W');
+          questionTimes.push(String(getQuestionTimeSeconds(ans, fallbackPerQuestionSec)));
+        }
       }
     });
 
@@ -730,24 +755,65 @@ export function addQuestionPaperWorksheet(
   // Question Rows
   const examNegMarks = exam.settings?.negativeMarks ?? 0;
 
+  const getQuestionTypeLabel = (type?: string) => {
+    switch (type) {
+      case 'mcq':
+        return 'MCQ';
+      case 'mcq-image':
+        return 'MCQ + Image';
+      case 'true-false':
+        return 'True/False';
+      case 'reading-comprehension':
+        return 'Reading Comprehension';
+      case 'text-audio':
+        return 'Text → Audio';
+      case 'audio-text':
+        return 'Audio → Text';
+      case 'audio-audio':
+        return 'Audio → Audio';
+      default:
+        return type || 'MCQ';
+    }
+  };
+
   exam.questions.forEach((q, idx) => {
     const qNum = idx + 1;
-    const typeLabel = q.type === 'mcq' ? 'MCQ' : q.type === 'mcq-image' ? 'MCQ + Image' : q.type === 'true-false' ? 'True/False' : 'Reading Comprehension';
-    const optA = q.options[0] || '';
-    const optB = q.options[1] || '';
-    const optC = q.options[2] || '';
-    const optD = q.options[3] || '';
-    const correctLetter = String.fromCharCode(65 + (q.correctAnswer ?? 0));
-    const correctText = q.options[q.correctAnswer] || '';
+    const typeLabel = getQuestionTypeLabel(q.type);
+    const isAudioType = ['text-audio', 'audio-text', 'audio-audio'].includes(q.type);
+    const isRC = q.type === 'reading-comprehension';
+
+    let optA = q.options[0] || '';
+    let optB = q.options[1] || '';
+    let optC = q.options[2] || '';
+    let optD = q.options[3] || '';
+    let correctLetter = String.fromCharCode(65 + (q.correctAnswer ?? 0));
+    let correctText = q.options[q.correctAnswer] || '';
+
+    if (isAudioType) {
+      optA = '-';
+      optB = '-';
+      optC = '-';
+      optD = '-';
+      correctLetter = q.type === 'audio-text' ? 'Written Text' : 'Spoken Voice';
+      correctText = q.modelAnswer || 'Model Answer evaluated by Gemini AI';
+    } else if (q.type === 'true-false') {
+      optA = 'True';
+      optB = 'False';
+      optC = '-';
+      optD = '-';
+      correctLetter = q.correctAnswer === 0 ? 'True' : 'False';
+      correctText = q.correctAnswer === 0 ? 'True' : 'False';
+    }
+
     const marks = q.marks || 1;
     const negMarks = q.negativeMarks ?? examNegMarks;
 
     const rowData = [
       `Q${qNum}`,
-      q.text || '',
+      q.text || (q.audioUrl ? '(Listen to Audio Prompt)' : ''),
       typeLabel,
       q.section || 'General',
-      q.passage || '',
+      isRC ? (q.passage || '') : '-',
       optA,
       optB,
       optC,

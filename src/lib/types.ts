@@ -4,7 +4,14 @@ export interface Admin {
   password: string;
 }
 
-export type QuestionType = 'mcq' | 'mcq-image' | 'true-false' | 'reading-comprehension';
+export type QuestionType =
+  | 'mcq'
+  | 'mcq-image'
+  | 'true-false'
+  | 'reading-comprehension'
+  | 'text-audio'
+  | 'audio-text'
+  | 'audio-audio';
 
 export interface ExamSettings {
   duration: number; // minutes
@@ -22,7 +29,7 @@ export interface ExamSettings {
 export interface Question {
   id: string;
   examId: string;
-  type: QuestionType; // NEW: Question type
+  type: QuestionType; // Question type
   text: string;
   imageUrl?: string; // Optional image for MCQ questions
   options: string[];
@@ -33,6 +40,9 @@ export interface Question {
   section?: string; // Section name (e.g., "Python", "Java", "Reading Comprehension")
   passage?: string; // For reading comprehension questions
   passageGroupId?: string; // To group multiple questions with same passage
+  audioUrl?: string; // Audio prompt for audio-text and audio-audio
+  modelAnswer?: string; // Rubric or expected answer for AI grading
+  maxDuration?: number; // Max candidate voice recording duration in seconds (default 60)
 }
 
 export interface Exam {
@@ -71,6 +81,18 @@ export interface CandidateAnswer {
   questionId: string;
   selectedAnswer: number | null;
   timeSpentSeconds?: number;
+  textAnswer?: string;
+  audioAnswer?: string;
+  audioDurationSeconds?: number;
+  evaluation?: {
+    score: number;
+    maxMarks: number;
+    percentage: number;
+    transcript?: string;
+    feedback?: string;
+    evaluationStatus: 'pending' | 'evaluated' | 'failed' | 'manual';
+    evaluatedAt?: string;
+  };
 }
 
 export interface ExamAttempt {

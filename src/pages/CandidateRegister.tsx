@@ -1,11 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { getExamByCode, getExamAccessStatus, registerCandidate } from '@/lib/store';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { ArrowLeft, AlertTriangle } from 'lucide-react';
+import { ArrowLeft, AlertTriangle, Mic, MicOff, Volume2, CheckCircle2, AlertCircle, RefreshCw, Play, Square, RotateCcw, Radio } from 'lucide-react';
 import { toast } from 'sonner';
 import Header from '@/components/Header';
 import { detectDeviceAsync, DeviceInfo } from '@/lib/deviceDetector';
@@ -20,6 +20,36 @@ const CandidateRegister = () => {
   const [detectedDev, setDetectedDev] = useState<DeviceInfo | null>(null);
   const [form, setForm] = useState({ name: '', email: '', phone: '', college: '', usn: '', department: '', section: '' });
   const [errors, setErrors] = useState({ name: '', email: '', phone: '' });
+
+  // Microphone pre-flight check state
+  const [micPermission, setMicPermission] = useState<'prompt' | 'granted' | 'denied' | 'unsupported'>('prompt');
+  const [isTestingMic, setIsTestingMic] = useState(false);
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [freqBars, setFreqBars] = useState<number[]>(new Array(10).fill(0));
+  const [soundEverDetected, setSoundEverDetected] = useState(false);
+  const [isHardwareMuted, setIsHardwareMuted] = useState(false);
+  const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedMicId, setSelectedMicId] = useState<string>(() => localStorage.getItem('preferred_mic_id') || '');
+  const [micErrorMessage, setMicErrorMessage] = useState('');
+
+  // Sample recording & playback test
+  const [isSampleRecording, setIsSampleRecording] = useState(false);
+  const [sampleCountdown, setSampleCountdown] = useState(0);
+  const [sampleAudioUrl, setSampleAudioUrl] = useState<string | null>(null);
+  const [isPlayingSample, setIsPlayingSample] = useState(false);
+
+  const testStreamRef = useRef<MediaStream | null>(null);
+  const testAudioCtxRef = useRef<AudioContext | null>(null);
+  const testAnimRef = useRef<number | null>(null);
+  const sampleRecorderRef = useRef<MediaRecorder | null>(null);
+  const sampleChunksRef = useRef<Blob[]>([]);
+  const sampleAudioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const sampleTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Check if exam requires voice recording
+  const requiresMicrophone = Boolean(
+    exam?.questions?.some((q: any) => q.type === 'text-audio' || q.type === 'audio-audio')
+  );
 
   // Detect student's device on component mount
   useEffect(() => {
@@ -60,6 +90,274 @@ const CandidateRegister = () => {
 
     loadExam();
   }, [code]);
+
+  // Stop mic testing and release audio hardware
+  const stopMicTest = () => {
+    if (testAnimRef.current) {
+      cancelAnimationFrame(testAnimRef.current);
+      testAnimRef.current = null;
+    }
+    if (sampleTimerRef.current) {
+      clearInterval(sampleTimerRef.current);
+      sampleTimerRef.current = null;
+    }
+    if (sampleRecorderRef.current && sampleRecorderRef.current.state === 'recording') {
+      try { sampleRecorderRef.current.stop(); } catch {}
+    }
+    if (sampleAudioPlayerRef.current) {
+      try { sampleAudioPlayerRef.current.pause(); } catch {}
+      sampleAudioPlayerRef.current = null;
+    }
+    setIsSampleRecording(false);
+    setIsPlayingSample(false);
+
+    if (testAudioCtxRef.current && testAudioCtxRef.current.state !== 'closed') {
+      try { testAudioCtxRef.current.close(); } catch {}
+      testAudioCtxRef.current = null;
+    }
+    if (testStreamRef.current) {
+      testStreamRef.current.getTracks().forEach(t => {
+        try { t.stop(); } catch {}
+      });
+      testStreamRef.current = null;
+    }
+    setIsTestingMic(false);
+    setAudioLevel(0);
+    setFreqBars(new Array(10).fill(0));
+  };
+
+  // Clean up on component unmount
+  useEffect(() => {
+    return () => {
+      stopMicTest();
+      if (sampleAudioUrl) {
+        URL.revokeObjectURL(sampleAudioUrl);
+      }
+    };
+  }, [sampleAudioUrl]);
+
+  // Request mic permission and run live volume meter
+  const requestAndTestMic = async (micIdToUse?: string): Promise<boolean> => {
+    stopMicTest();
+    try {
+      const targetMicId = micIdToUse !== undefined ? micIdToUse : selectedMicId;
+      const constraints: MediaStreamConstraints = {
+        audio: targetMicId && targetMicId !== 'default'
+          ? {
+              deviceId: { ideal: targetMicId },
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true
+            }
+          : {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true
+            }
+      };
+
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      testStreamRef.current = stream;
+      setMicPermission('granted');
+      setMicErrorMessage('');
+
+      // Check hardware mute status
+      const track = stream.getAudioTracks()[0];
+      if (track) {
+        setIsHardwareMuted(track.muted);
+        track.onmute = () => setIsHardwareMuted(true);
+        track.onunmute = () => setIsHardwareMuted(false);
+      }
+
+      // Enumerate available microphones
+      try {
+        const devs = await navigator.mediaDevices.enumerateDevices();
+        const inputs = devs.filter(d => d.kind === 'audioinput');
+        setAudioDevices(inputs);
+        if (track && !selectedMicId) {
+          const activeDev = inputs.find(i => i.label === track.label);
+          if (activeDev) {
+            setSelectedMicId(activeDev.deviceId);
+            localStorage.setItem('preferred_mic_id', activeDev.deviceId);
+          }
+        }
+      } catch {}
+
+      // AudioContext setup with zeroGain -> destination sink to prevent Chromium clock stall
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      const actx = new AudioCtx();
+      testAudioCtxRef.current = actx;
+      if (actx.state === 'suspended') {
+        await actx.resume();
+      }
+
+      const source = actx.createMediaStreamSource(stream);
+      const analyser = actx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.2;
+
+      const zeroGain = actx.createGain();
+      zeroGain.gain.setValueAtTime(0, actx.currentTime);
+      // CONNECT SOURCE -> ANALYSER -> ZERO_GAIN -> DESTINATION
+      source.connect(analyser);
+      analyser.connect(zeroGain);
+      zeroGain.connect(actx.destination);
+
+      setIsTestingMic(true);
+
+      const freqData = new Uint8Array(analyser.frequencyBinCount);
+      const timeData = new Uint8Array(analyser.fftSize);
+
+      const checkVolume = () => {
+        if (!testStreamRef.current) return;
+        analyser.getByteFrequencyData(freqData);
+        analyser.getByteTimeDomainData(timeData);
+
+        let maxFreq = 0;
+        for (let i = 1; i < 35; i++) {
+          if (freqData[i] > maxFreq) maxFreq = freqData[i];
+        }
+        const freqVol = Math.min(100, Math.round((maxFreq / 160) * 100));
+
+        let sumDev = 0;
+        for (let i = 0; i < timeData.length; i++) {
+          sumDev += Math.abs(timeData[i] - 128);
+        }
+        const timeVol = Math.min(100, Math.round((sumDev / timeData.length) * 3));
+
+        const vol = Math.max(freqVol, timeVol);
+        setAudioLevel(vol);
+
+        const sampleBins = [1, 2, 4, 6, 8, 11, 15, 19, 23, 27];
+        const bars = sampleBins.map(bin => {
+          const val = freqData[bin] || 0;
+          return Math.min(100, Math.round((val / 140) * 100));
+        });
+        setFreqBars(bars);
+
+        if (vol >= 3) {
+          setSoundEverDetected(true);
+        }
+
+        testAnimRef.current = requestAnimationFrame(checkVolume);
+      };
+
+      testAnimRef.current = requestAnimationFrame(checkVolume);
+      return true;
+    } catch (err: any) {
+      console.error('Mic access request failed:', err);
+      setMicPermission('denied');
+      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        setMicErrorMessage('Microphone access was denied. Please allow microphone permissions in your browser address bar.');
+      } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+        setMicErrorMessage('No microphone device found. Please connect a headset or microphone.');
+      } else {
+        setMicErrorMessage(`Microphone error: ${err.message || 'Unable to access microphone'}`);
+      }
+      return false;
+    }
+  };
+
+  // Record a 3-second sample test so student can listen to their own voice
+  const recordTestSample = async () => {
+    if (isSampleRecording || isPlayingSample) return;
+    if (!testStreamRef.current) {
+      const ok = await requestAndTestMic();
+      if (!ok) return;
+    }
+    const stream = testStreamRef.current;
+    if (!stream) return;
+
+    try {
+      sampleChunksRef.current = [];
+      const options = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? { mimeType: 'audio/webm;codecs=opus' }
+        : MediaRecorder.isTypeSupported('audio/mp4')
+        ? { mimeType: 'audio/mp4' }
+        : undefined;
+
+      const recorder = new MediaRecorder(stream, options);
+      sampleRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          sampleChunksRef.current.push(e.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const mime = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(sampleChunksRef.current, { type: mime });
+        if (blob.size > 0) {
+          if (sampleAudioUrl) URL.revokeObjectURL(sampleAudioUrl);
+          const url = URL.createObjectURL(blob);
+          setSampleAudioUrl(url);
+          setSoundEverDetected(true);
+
+          // Auto play the recording
+          setIsPlayingSample(true);
+          const audio = new Audio(url);
+          sampleAudioPlayerRef.current = audio;
+          audio.onended = () => setIsPlayingSample(false);
+          audio.onerror = () => setIsPlayingSample(false);
+          audio.play().catch(() => setIsPlayingSample(false));
+        }
+        setIsSampleRecording(false);
+      };
+
+      recorder.start();
+      setIsSampleRecording(true);
+      setSampleCountdown(3);
+
+      let count = 3;
+      if (sampleTimerRef.current) clearInterval(sampleTimerRef.current);
+      sampleTimerRef.current = setInterval(() => {
+        count--;
+        setSampleCountdown(count);
+        if (count <= 0) {
+          if (sampleTimerRef.current) clearInterval(sampleTimerRef.current);
+          try {
+            if (recorder.state === 'recording') recorder.stop();
+          } catch {}
+        }
+      }, 1000);
+    } catch (err) {
+      console.error('Sample recording failed:', err);
+      setIsSampleRecording(false);
+    }
+  };
+
+  const playRecordedSample = () => {
+    if (!sampleAudioUrl) return;
+    setIsPlayingSample(true);
+    const audio = new Audio(sampleAudioUrl);
+    sampleAudioPlayerRef.current = audio;
+    audio.onended = () => setIsPlayingSample(false);
+    audio.onerror = () => setIsPlayingSample(false);
+    audio.play().catch(() => setIsPlayingSample(false));
+  };
+
+  // Check microphone permissions on mount and when exam loads
+  useEffect(() => {
+    if (!navigator.permissions?.query) return;
+    navigator.permissions.query({ name: 'microphone' as PermissionName })
+      .then(res => {
+        setMicPermission(res.state as 'prompt' | 'granted' | 'denied');
+        if (res.state === 'granted' && requiresMicrophone) {
+          requestAndTestMic();
+        }
+        res.onchange = () => {
+          const newState = res.state as 'prompt' | 'granted' | 'denied';
+          setMicPermission(newState);
+          if (newState === 'granted' && requiresMicrophone) {
+            requestAndTestMic();
+          } else if (newState === 'denied') {
+            stopMicTest();
+          }
+        };
+      })
+      .catch(() => {});
+  }, [requiresMicrophone]);
 
   const validateName = (name: string) => {
     if (!name.trim()) return 'Name is required';
@@ -126,6 +424,25 @@ const CandidateRegister = () => {
       toast.error('Fill all fields');
       return;
     }
+
+    // Verify microphone permission before entering if exam has voice questions
+    if (requiresMicrophone) {
+      if (micPermission !== 'granted') {
+        toast.info('This exam requires microphone access. Requesting permission...');
+        const ok = await requestAndTestMic();
+        if (!ok) {
+          toast.error('Microphone permission is required to start this exam. Please grant access.');
+          return;
+        }
+      }
+      if (!soundEverDetected) {
+        toast.warning('Please test your microphone by speaking or recording a sample before starting.');
+        return;
+      }
+    }
+
+    // Cleanly release test stream so browser mic indicator releases before entering exam
+    stopMicTest();
 
     // Refresh device detection right at submission time for maximum accuracy
     const currentDevice = await detectDeviceAsync();
@@ -236,6 +553,222 @@ const CandidateRegister = () => {
                   </div>
                 ))}
               </div>
+
+              {/* Microphone Pre-Flight Verification for Voice Exams */}
+              {requiresMicrophone && (
+                <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <div className={`flex h-8 w-8 items-center justify-center rounded-full ${micPermission === 'granted' ? 'bg-emerald-100 text-emerald-700' : 'bg-sky-100 text-sky-700'}`}>
+                        <Mic className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-semibold text-foreground flex items-center gap-1.5">
+                          Microphone Verification
+                          <span className="text-[11px] font-medium text-red-500">* Required</span>
+                        </h4>
+                        <p className="text-xs text-muted-foreground">
+                          This exam includes spoken voice questions.
+                        </p>
+                      </div>
+                    </div>
+                    <div>
+                      {micPermission === 'granted' ? (
+                        soundEverDetected ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 border border-emerald-300">
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Mic Verified
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800 border border-amber-300 animate-pulse">
+                            <AlertTriangle className="h-3.5 w-3.5" /> Speak to Test Mic
+                          </span>
+                        )
+                      ) : micPermission === 'denied' ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-800 border border-red-300">
+                          <AlertCircle className="h-3.5 w-3.5" /> Blocked
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800 border border-amber-300">
+                          <AlertTriangle className="h-3.5 w-3.5" /> Permission Needed
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {micPermission === 'denied' && (
+                    <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900 space-y-1.5">
+                      <div className="font-semibold flex items-center gap-1.5">
+                        <AlertCircle className="h-4 w-4 text-red-600 shrink-0" />
+                        Microphone access is blocked in your browser
+                      </div>
+                      <p className="text-red-700">
+                        {micErrorMessage || 'To take this exam, please click the lock/settings icon in your browser address bar, set Microphone to Allow, and click retry below.'}
+                      </p>
+                      <button
+                        type="button"
+                        className="mt-1 h-7 px-3 text-xs font-semibold rounded-md border border-red-300 bg-white hover:bg-red-50 text-red-800 transition-colors shadow-2xs cursor-pointer inline-flex items-center gap-1.5"
+                        onClick={() => requestAndTestMic()}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5 text-red-600" />
+                        Retry Microphone Access
+                      </button>
+                    </div>
+                  )}
+
+                  {micPermission !== 'granted' && micPermission !== 'denied' && (
+                    <button
+                      type="button"
+                      className="w-full h-9 px-4 text-xs font-semibold rounded-md border border-sky-300 bg-white hover:bg-sky-50 text-sky-900 transition-colors shadow-xs cursor-pointer inline-flex items-center justify-center gap-1.5"
+                      onClick={() => requestAndTestMic()}
+                    >
+                      <Mic className="h-4 w-4 text-sky-600" />
+                      Grant Microphone Permission & Test Audio
+                    </button>
+                  )}
+
+                  {micPermission === 'granted' && (
+                    <div className="space-y-2 pt-1">
+                      {/* Device selector if multiple microphones found */}
+                      {audioDevices.length > 1 && (
+                        <div className="flex items-center gap-2 text-xs text-muted-foreground bg-white p-2 rounded-lg border border-sky-100">
+                          <span className="font-medium shrink-0">Input Mic:</span>
+                          <select
+                            value={selectedMicId}
+                            onChange={(e) => {
+                              const id = e.target.value;
+                              setSelectedMicId(id);
+                              localStorage.setItem('preferred_mic_id', id);
+                              requestAndTestMic(id);
+                            }}
+                            className="bg-transparent font-medium text-foreground outline-none text-xs cursor-pointer w-full truncate"
+                          >
+                            <option value="">Default System Microphone</option>
+                            {audioDevices.map(d => (
+                              <option key={d.deviceId} value={d.deviceId}>
+                                {d.label || `Microphone (${d.deviceId.slice(0, 6)})`}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      {/* Live sound check area */}
+                      <div className="p-3 rounded-lg bg-white border border-sky-100 space-y-2.5 shadow-xs">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-foreground flex items-center gap-1.5">
+                            <Volume2 className={`h-3.5 w-3.5 ${audioLevel > 10 ? 'text-emerald-600' : 'text-muted-foreground'}`} />
+                            Live Microphone Volume
+                          </span>
+                          <span className="font-mono text-xs font-semibold text-muted-foreground">
+                            {audioLevel}%
+                          </span>
+                        </div>
+
+                        {/* Visual jumping frequency equalizer bars */}
+                        <div className="flex items-end justify-center gap-1.5 h-9 px-3 py-1 bg-slate-50 rounded-lg border border-slate-100">
+                          {freqBars.map((val, i) => (
+                            <div
+                              key={i}
+                              className={`w-2.5 rounded-full transition-all duration-75 ${
+                                val > 5 || audioLevel > 5 ? 'bg-emerald-500' : 'bg-slate-300'
+                              }`}
+                              style={{ height: `${Math.max(4, Math.min(28, Math.round(val * 0.28) + 4))}px` }}
+                            />
+                          ))}
+                        </div>
+
+                        {/* Volume meter bar */}
+                        <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden p-0.5">
+                          <div
+                            className={`h-full rounded-full transition-all duration-75 ${
+                              audioLevel > 50
+                                ? 'bg-emerald-600'
+                                : audioLevel > 15
+                                ? 'bg-emerald-500'
+                                : audioLevel > 3
+                                ? 'bg-sky-400'
+                                : 'bg-slate-300'
+                            }`}
+                            style={{ width: `${Math.max(3, audioLevel)}%` }}
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between text-xs pt-0.5">
+                          {soundEverDetected ? (
+                            <span className="text-emerald-600 font-medium flex items-center gap-1">
+                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                              Voice detected! Microphone is verified.
+                            </span>
+                          ) : (
+                            <span className="text-amber-700 font-medium flex items-center gap-1 animate-pulse">
+                              <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                              Speak into your mic or record a sample...
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            className="h-6 px-2.5 text-xs font-semibold rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 transition-colors shadow-2xs cursor-pointer inline-flex items-center gap-1"
+                            onClick={() => isTestingMic ? stopMicTest() : requestAndTestMic()}
+                          >
+                            {isTestingMic ? 'Pause Meter' : 'Resume Meter'}
+                          </button>
+                        </div>
+
+                        {/* Interactive 3-Sec Sample Record & Playback button */}
+                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                          {isSampleRecording ? (
+                            <div className="flex items-center gap-2 text-xs font-semibold text-rose-600 animate-pulse">
+                              <Radio className="h-4 w-4" />
+                              Say "Hello, testing 1, 2, 3" ({sampleCountdown}s remaining...)
+                            </div>
+                          ) : isPlayingSample ? (
+                            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700">
+                              <Volume2 className="h-4 w-4 animate-bounce" />
+                              Playing back your voice... Listen to hear yourself!
+                            </div>
+                          ) : sampleAudioUrl ? (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                className="h-7 px-3 text-xs font-semibold rounded-md border border-emerald-400 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 transition-colors shadow-2xs cursor-pointer inline-flex items-center gap-1.5"
+                                onClick={playRecordedSample}
+                              >
+                                <Play className="h-3.5 w-3.5 fill-emerald-700 text-emerald-700" />
+                                Replay Voice Sample
+                              </button>
+                              <button
+                                type="button"
+                                className="h-7 px-3 text-xs font-semibold rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 transition-colors shadow-2xs cursor-pointer inline-flex items-center gap-1.5"
+                                onClick={recordTestSample}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5 text-slate-600" />
+                                Re-test
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="h-7 px-3 text-xs font-semibold rounded-md border border-sky-300 bg-sky-50/80 hover:bg-sky-100 text-sky-900 transition-colors shadow-2xs cursor-pointer inline-flex items-center gap-1.5"
+                              onClick={recordTestSample}
+                            >
+                              <Mic className="h-3.5 w-3.5 text-sky-700" />
+                              Record 3-Sec Sample & Play Back
+                            </button>
+                          )}
+                        </div>
+
+                        {isHardwareMuted && (
+                          <div className="p-2 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[11px] flex items-center gap-1.5">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                            Microphone is muted in Windows or headset switch. Please unmute to speak.
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <Button type="submit" className="w-full" size="lg">Start Exam</Button>
             </form>
           </CardContent>

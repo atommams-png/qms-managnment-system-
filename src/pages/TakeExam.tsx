@@ -6,12 +6,16 @@ import { Exam, ExamAttempt, CandidateAnswer, Question } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { Textarea } from '@/components/ui/textarea';
+import { Label } from '@/components/ui/label';
 import { AlertTriangle, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Clock, Send, CheckCircle2, RefreshCw, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import Header from '@/components/Header';
 import { detectDeviceAsync, DeviceInfo } from '@/lib/deviceDetector';
 import DeviceBadge from '@/components/DeviceBadge';
 import { FormattedQuestionText, FormattedOptionText } from '@/components/FormattedQuestionText';
+import { QuestionAudioPlayer } from '@/components/QuestionAudioPlayer';
+import { AudioAnswerRecorder } from '@/components/AudioAnswerRecorder';
 
 const TakeExam = () => {
   const { code } = useParams<{ code: string }>();
@@ -67,6 +71,9 @@ const TakeExam = () => {
         questionId: a.questionId,
         selectedAnswer: a.selectedAnswer,
         timeSpentSeconds: Math.max(0, Math.round(questionTimesRef.current[a.questionId] || 0)),
+        ...(a.audioAnswer ? { audioAnswer: a.audioAnswer } : {}),
+        ...(a.textAnswer !== undefined && a.textAnswer !== null ? { textAnswer: a.textAnswer } : {}),
+        ...(a.audioDurationSeconds !== undefined ? { audioDurationSeconds: a.audioDurationSeconds } : {})
       }));
 
       // Quick debug: log answers shape to catch any accidental DOM / event objects
@@ -211,7 +218,15 @@ const TakeExam = () => {
               if (Array.isArray(parsed) && parsed.length > 0) {
                 initialAnswers = initialAnswers.map(ans => {
                   const match = parsed.find((p: any) => p.questionId === ans.questionId);
-                  return match && match.selectedAnswer !== null ? { ...ans, selectedAnswer: match.selectedAnswer } : ans;
+                  return match
+                    ? {
+                        ...ans,
+                        selectedAnswer: match.selectedAnswer ?? null,
+                        audioAnswer: match.audioAnswer,
+                        textAnswer: match.textAnswer,
+                        audioDurationSeconds: match.audioDurationSeconds
+                      }
+                    : ans;
                 });
                 restoredFromLocal = true;
               }
@@ -222,7 +237,15 @@ const TakeExam = () => {
         if (Array.isArray(att.answers) && att.answers.length > 0) {
           initialAnswers = initialAnswers.map(ans => {
             const match = att.answers.find((a: any) => a.questionId === ans.questionId);
-            return match && match.selectedAnswer !== null ? { ...ans, selectedAnswer: match.selectedAnswer } : ans;
+            return match
+              ? {
+                  ...ans,
+                  selectedAnswer: match.selectedAnswer ?? null,
+                  audioAnswer: match.audioAnswer,
+                  textAnswer: match.textAnswer,
+                  audioDurationSeconds: match.audioDurationSeconds
+                }
+              : ans;
           });
           toast.info('Resumed previous exam attempt with saved answers');
         } else if (restoredFromLocal) {
@@ -306,7 +329,13 @@ const TakeExam = () => {
               id: attemptRef.current.id,
               candidateId: candidateId || '',
               examId: examId || '',
-              answers: answers.map(a => ({ questionId: a.questionId, selectedAnswer: a.selectedAnswer })),
+              answers: answers.map(a => ({
+                questionId: a.questionId,
+                selectedAnswer: a.selectedAnswer,
+                ...(a.audioAnswer ? { audioAnswer: a.audioAnswer } : {}),
+                ...(a.textAnswer !== undefined && a.textAnswer !== null ? { textAnswer: a.textAnswer } : {}),
+                ...(a.audioDurationSeconds !== undefined ? { audioDurationSeconds: a.audioDurationSeconds } : {})
+              })),
               tabSwitches: next,
               isSubmitted: false
             } as any).catch(() => {});
@@ -482,7 +511,10 @@ const TakeExam = () => {
       try {
         const sanitized = updatedAnswers.map(a => ({
           questionId: a.questionId,
-          selectedAnswer: a.selectedAnswer
+          selectedAnswer: a.selectedAnswer,
+          ...(a.audioAnswer ? { audioAnswer: a.audioAnswer } : {}),
+          ...(a.textAnswer !== undefined && a.textAnswer !== null ? { textAnswer: a.textAnswer } : {}),
+          ...(a.audioDurationSeconds !== undefined ? { audioDurationSeconds: a.audioDurationSeconds } : {})
         }));
 
         const ok = await updateAttempt({
@@ -513,7 +545,10 @@ const TakeExam = () => {
       if (answers.length > 0 && attemptRef.current?.id) {
         const sanitized = answers.map(a => ({
           questionId: a.questionId,
-          selectedAnswer: a.selectedAnswer
+          selectedAnswer: a.selectedAnswer,
+          ...(a.audioAnswer ? { audioAnswer: a.audioAnswer } : {}),
+          ...(a.textAnswer !== undefined && a.textAnswer !== null ? { textAnswer: a.textAnswer } : {}),
+          ...(a.audioDurationSeconds !== undefined ? { audioDurationSeconds: a.audioDurationSeconds } : {})
         }));
         updateAttempt({
           id: attemptRef.current.id,
@@ -565,7 +600,11 @@ const TakeExam = () => {
 
   const clearAnswer = () => {
     setAnswers(prev => {
-      const updated = prev.map((a, i) => i === currentQ ? { ...a, selectedAnswer: null } : a);
+      const updated = prev.map((a, i) =>
+        i === currentQ
+          ? { ...a, selectedAnswer: null, audioAnswer: undefined, textAnswer: undefined, audioDurationSeconds: undefined }
+          : a
+      );
       if (storageKey) {
         try {
           localStorage.setItem(storageKey, JSON.stringify(updated));
@@ -574,6 +613,59 @@ const TakeExam = () => {
       triggerAutoSave(updated);
       return updated;
     });
+  };
+
+  const handleAudioAnswer = (audioBase64: string, durationSeconds: number) => {
+    setAnswers(prev => {
+      const updated = prev.map((a, i) =>
+        i === currentQ
+          ? {
+              ...a,
+              selectedAnswer: audioBase64 ? 0 : null,
+              audioAnswer: audioBase64,
+              audioDurationSeconds: durationSeconds
+            }
+          : a
+      );
+      if (storageKey) {
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(updated));
+        } catch {}
+      }
+      triggerAutoSave(updated);
+      return updated;
+    });
+  };
+
+  const handleTextAnswer = (text: string) => {
+    setAnswers(prev => {
+      const updated = prev.map((a, i) =>
+        i === currentQ
+          ? {
+              ...a,
+              selectedAnswer: text.trim() ? 0 : null,
+              textAnswer: text
+            }
+          : a
+      );
+      if (storageKey) {
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(updated));
+        } catch {}
+      }
+      triggerAutoSave(updated);
+      return updated;
+    });
+  };
+
+  const isQuestionAnswered = (idx: number) => {
+    const a = answers[idx];
+    if (!a) return false;
+    return (
+      (a.selectedAnswer !== null && a.selectedAnswer !== undefined) ||
+      Boolean(a.audioAnswer) ||
+      (a.textAnswer !== undefined && a.textAnswer !== null && String(a.textAnswer).trim().length > 0)
+    );
   };
 
   if (scheduleMessage) {
@@ -588,8 +680,20 @@ const TakeExam = () => {
     );
   }
 
-  if (!exam || questions.length === 0) {
+  if (!exam) {
     return <div className="flex min-h-screen items-center justify-center text-muted-foreground">Loading exam...</div>;
+  }
+
+  if (questions.length === 0) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background">
+        <div className="max-w-md rounded-xl border bg-card p-6 text-center space-y-3">
+          <h2 className="text-xl font-bold">No Questions in Exam</h2>
+          <p className="text-sm text-muted-foreground">This exam currently does not have any questions added.</p>
+          <Button onClick={() => navigate('/')}>Go Home</Button>
+        </div>
+      </div>
+    );
   }
 
   const minutes = Math.floor(timeLeft / 60);
@@ -722,7 +826,7 @@ const TakeExam = () => {
                 <div className="flex items-center gap-2">
                   <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Question Navigator</p>
                   <span className="text-[11px] font-semibold bg-muted px-2 py-0.5 rounded-full text-muted-foreground">
-                    {answers.filter(a => a && a.selectedAnswer !== null && a.selectedAnswer !== undefined).length}/{questions.length}
+                    {questions.filter((_, i) => isQuestionAnswered(i)).length}/{questions.length}
                   </span>
                 </div>
                 <button
@@ -745,7 +849,7 @@ const TakeExam = () => {
                           className={`flex h-8 w-8 items-center justify-center rounded-md text-xs font-semibold transition-all cursor-pointer ${
                             i === currentQ
                               ? 'bg-primary text-primary-foreground ring-2 ring-primary/50'
-                              : answers[i]?.selectedAnswer !== null && answers[i]?.selectedAnswer !== undefined
+                              : isQuestionAnswered(i)
                               ? 'bg-success/20 text-success border border-success/40'
                               : 'bg-muted text-muted-foreground hover:bg-muted/80 border border-border'
                           }`}
@@ -785,33 +889,73 @@ const TakeExam = () => {
                   <p className="text-sm text-muted-foreground whitespace-pre-wrap">{q.passage || passageMap[q.passageGroupId!]}</p>
                 </div>
               )}
-              <div className="space-y-3">
-                {displayOptions.map((opt, i) => (
-                  <button
-                    key={i}
-                    onClick={() => selectAnswer(i)}
-                    className={`w-full rounded-lg border p-4 text-left transition-all ${
-                      currentAnswer === i
-                        ? 'border-primary bg-primary/5 ring-2 ring-primary/20'
-                        : 'border-border hover:border-primary/40 hover:bg-muted/50'
-                    }`}
-                  >
-                    <div className="flex items-start gap-3">
-                      <span className={`mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-semibold mt-0.5 ${
-                        currentAnswer === i ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
-                      }`}>
-                        {q.type === 'true-false' ? (opt === 'True' ? 'T' : 'F') : String.fromCharCode(65 + i)}
-                      </span>
-                      <div className="flex-1 min-w-0">
-                        <FormattedOptionText text={opt} />
-                        {q.optionImages?.[i] && q.type === 'mcq-image' && <img src={q.optionImages[i]} alt={`Option ${String.fromCharCode(65 + i)}`} className="mt-2 max-h-32 w-auto rounded" />}
-                      </div>
-                    </div>
-                  </button>
-                ))}
-              </div>
+              {/* Audio Prompt Player for audio-text and audio-audio */}
+              {(q.type === 'audio-text' || q.type === 'audio-audio') && q.audioUrl && (
+                <QuestionAudioPlayer src={q.audioUrl} title="Question Audio Prompt" />
+              )}
 
-              {currentAnswer !== null && currentAnswer !== undefined && (
+              {/* Spoken Voice Answer Recorder for text-audio and audio-audio */}
+              {(q.type === 'text-audio' || q.type === 'audio-audio') && (
+                <AudioAnswerRecorder
+                  maxDurationSeconds={q.maxDuration || 60}
+                  existingAudio={answers[currentQ]?.audioAnswer}
+                  onAnswer={handleAudioAnswer}
+                  onClear={clearAnswer}
+                  disabled={submitted}
+                />
+              )}
+
+              {/* Written Text Answer Area for audio-text */}
+              {q.type === 'audio-text' && (
+                <div className="space-y-2 mt-4">
+                  <Label className="text-sm font-semibold">Your Written Response:</Label>
+                  <Textarea
+                    placeholder="Type your answer here based on the audio clip..."
+                    value={answers[currentQ]?.textAnswer || ''}
+                    onChange={(e) => handleTextAnswer(e.target.value)}
+                    rows={6}
+                    disabled={submitted}
+                    className="text-sm rounded-xl resize-y border-border focus:border-primary"
+                  />
+                  <div className="flex justify-between text-xs text-muted-foreground">
+                    <span>
+                      Word count: {(answers[currentQ]?.textAnswer || '').trim().split(/\s+/).filter(Boolean).length} words
+                    </span>
+                    <span>{(answers[currentQ]?.textAnswer || '').length} characters</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Standard Options for MCQ, True/False, and Reading Comprehension */}
+              {!['text-audio', 'audio-text', 'audio-audio'].includes(q.type) && (
+                <div className="space-y-3">
+                  {displayOptions.map((opt, i) => (
+                    <button
+                      key={i}
+                      onClick={() => selectAnswer(i)}
+                      className={`w-full rounded-lg border p-4 text-left transition-all ${
+                        currentAnswer === i
+                          ? 'border-primary bg-primary/5 ring-2 ring-primary/20'
+                          : 'border-border hover:border-primary/40 hover:bg-muted/50'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        <span className={`mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-semibold mt-0.5 ${
+                          currentAnswer === i ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
+                        }`}>
+                          {q.type === 'true-false' ? (opt === 'True' ? 'T' : 'F') : String.fromCharCode(65 + i)}
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          <FormattedOptionText text={opt} />
+                          {q.optionImages?.[i] && q.type === 'mcq-image' && <img src={q.optionImages[i]} alt={`Option ${String.fromCharCode(65 + i)}`} className="mt-2 max-h-32 w-auto rounded" />}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {currentAnswer !== null && currentAnswer !== undefined && !['text-audio', 'audio-audio'].includes(q.type) && (
                 <div className="mt-4 flex justify-end">
                   <Button
                     type="button"
@@ -820,7 +964,7 @@ const TakeExam = () => {
                     className="text-xs !bg-[#008037] hover:!bg-rose-600 active:!bg-rose-700 !text-white font-semibold gap-1.5 h-8 px-3 rounded-lg shadow-sm transition-colors cursor-pointer"
                   >
                     <RotateCcw className="h-3.5 w-3.5 text-white" />
-                    <span className="text-white font-medium">Clear selection</span>
+                    <span className="text-white font-medium">Clear answer</span>
                   </Button>
                 </div>
               )}
@@ -867,7 +1011,7 @@ const TakeExam = () => {
                     <div className="flex items-center gap-1.5">
                       <p className="text-xs font-bold uppercase tracking-wider text-foreground">Question Navigator</p>
                       <span className="text-[11px] font-semibold text-muted-foreground bg-muted px-2 py-0.5 rounded-full">
-                        {answers.filter(a => a && a.selectedAnswer !== null && a.selectedAnswer !== undefined).length}/{questions.length}
+                        {questions.filter((_, i) => isQuestionAnswered(i)).length}/{questions.length}
                       </span>
                     </div>
                     <button
@@ -891,7 +1035,7 @@ const TakeExam = () => {
                           className={`flex h-8 w-8 items-center justify-center rounded-md text-xs font-semibold transition-all cursor-pointer ${
                             i === currentQ
                               ? 'bg-primary text-primary-foreground ring-2 ring-primary/40 shadow-xs'
-                              : answers[i]?.selectedAnswer !== null && answers[i]?.selectedAnswer !== undefined
+                              : isQuestionAnswered(i)
                               ? 'bg-success/20 text-success border border-success/40 hover:bg-success/30 font-bold'
                               : 'bg-muted text-muted-foreground hover:bg-muted/80 border border-border/60'
                           }`}

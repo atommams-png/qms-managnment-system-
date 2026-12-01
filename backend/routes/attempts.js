@@ -5,6 +5,7 @@
 import express from 'express';
 import pool from '../db.js';
 import { generateUUID } from '../utils.js';
+import { gradeCandidateAnswer } from '../utils/aiGrading.js';
 
 const router = express.Router();
 let hasQuestionNegativeMarksColumn;
@@ -39,6 +40,20 @@ async function ensureAttemptColumns() {
         ALTER TABLE exam_attempts
         ADD COLUMN updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER is_submitted
       `);
+    }
+
+    // Ensure index on (exam_id, started_at) to avoid filesort on large base64 rows
+    try {
+      const [indexes] = await pool.query(
+        "SHOW INDEX FROM exam_attempts WHERE Key_name = 'idx_ea_exam_started'"
+      );
+      if (indexes.length === 0) {
+        await pool.query(
+          'ALTER TABLE exam_attempts ADD INDEX idx_ea_exam_started (exam_id, started_at)'
+        );
+      }
+    } catch (idxErr) {
+      // Non-fatal if index exists or table locked
     }
 
     attemptColumnsEnsured = true;
@@ -350,7 +365,85 @@ router.post('/:id/submit', async (req, res) => {
 
     const attempt = attempts[0];
 
-    // Update attempt status
+    // Get exam settings
+    const [exams] = await connection.execute(
+      'SELECT marks_per_question, negative_marks FROM exams WHERE id = ?',
+      [attempt.exam_id]
+    );
+
+    const examSettings = exams[0] || {};
+    const defaultMarks = Number(examSettings.marks_per_question ?? 1) || 1;
+    const defaultNegativeMarks = Number(examSettings.negative_marks ?? 0) || 0;
+
+    const [questions] = await connection.execute(
+      'SELECT id, type, text, model_answer, marks, negative_marks, correct_answer FROM questions WHERE exam_id = ?',
+      [attempt.exam_id]
+    );
+
+    let correct = 0, wrong = 0, unanswered = 0;
+    let totalMarks = 0;
+    let obtainedMarks = 0;
+
+    for (const question of questions) {
+      const questionMarks = Number(question.marks ?? defaultMarks) || defaultMarks;
+      const questionNegativeMarks = question.negative_marks === null || question.negative_marks === undefined
+        ? defaultNegativeMarks
+        : Number(question.negative_marks) || 0;
+
+      totalMarks += questionMarks;
+
+      let answer = answers.find(a => a.questionId === question.id);
+      const isAudioType = ['text-audio', 'audio-text', 'audio-audio'].includes(question.type);
+
+      if (isAudioType) {
+        const hasSpoken = Boolean(answer?.audioAnswer && String(answer.audioAnswer).trim());
+        const hasWritten = Boolean(answer?.textAnswer && String(answer.textAnswer).trim());
+
+        if (!answer || (!hasSpoken && !hasWritten)) {
+          unanswered++;
+        } else {
+          // If answer does not already have an evaluated score, grade it
+          if (!answer.evaluation || answer.evaluation.evaluationStatus === 'pending') {
+            try {
+              const evalRes = await gradeCandidateAnswer({
+                questionType: question.type,
+                questionText: question.text,
+                modelAnswer: question.model_answer,
+                maxMarks: questionMarks,
+                audioAnswer: answer.audioAnswer,
+                textAnswer: answer.textAnswer
+              });
+              answer.evaluation = evalRes;
+            } catch (evalErr) {
+              console.warn('[Attempts Submit] AI Grading failed for question', question.id, evalErr.message);
+            }
+          }
+
+          const qScore = answer.evaluation?.score !== undefined ? Number(answer.evaluation.score) : 0;
+          obtainedMarks += qScore;
+          if (qScore >= questionMarks * 0.5) {
+            correct++;
+          } else {
+            wrong++;
+          }
+        }
+      } else {
+        if (!answer || answer.selectedAnswer === null || answer.selectedAnswer === undefined) {
+          unanswered++;
+        } else if (Number(answer.selectedAnswer) === Number(question.correct_answer)) {
+          correct++;
+          obtainedMarks += questionMarks;
+        } else {
+          wrong++;
+          obtainedMarks -= questionNegativeMarks;
+        }
+      }
+    }
+
+    obtainedMarks = Math.max(0, Math.round(obtainedMarks * 10) / 10);
+    const percentage = totalMarks > 0 ? Math.round((obtainedMarks / totalMarks) * 100) : 0;
+
+    // Update attempt status with evaluated answers
     const updateParts = ['is_submitted = 1', 'submitted_at = NOW()', 'answers = ?'];
     const values = [JSON.stringify(answers)];
 
@@ -388,53 +481,6 @@ router.post('/:id/submit', async (req, res) => {
 
     const query = `UPDATE exam_attempts SET ${updateParts.join(', ')} WHERE id = ?`;
     await connection.execute(query, values);
-
-    // Get exam settings
-    const [exams] = await connection.execute(
-      'SELECT marks_per_question, negative_marks FROM exams WHERE id = ?',
-      [attempt.exam_id]
-    );
-
-    const examSettings = exams[0] || {};
-    const defaultMarks = Number(examSettings.marks_per_question ?? 1) || 1;
-    const defaultNegativeMarks = Number(examSettings.negative_marks ?? 0) || 0;
-
-    const canUseQuestionNegativeMarks = await supportsQuestionNegativeMarks();
-    const questionQuery = canUseQuestionNegativeMarks
-      ? 'SELECT id, correct_answer, marks, negative_marks FROM questions WHERE exam_id = ?'
-      : 'SELECT id, correct_answer, marks FROM questions WHERE exam_id = ?';
-
-    const [questions] = await connection.execute(
-      questionQuery,
-      [attempt.exam_id]
-    );
-
-    let correct = 0, wrong = 0, unanswered = 0;
-    let totalMarks = 0;
-    let obtainedMarks = 0;
-
-    questions.forEach(question => {
-      const questionMarks = Number(question.marks ?? defaultMarks) || defaultMarks;
-      const questionNegativeMarks = question.negative_marks === null || question.negative_marks === undefined
-        ? defaultNegativeMarks
-        : Number(question.negative_marks) || 0;
-
-      totalMarks += questionMarks;
-
-      const answer = answers.find(a => a.questionId === question.id);
-      if (!answer || answer.selectedAnswer === null || answer.selectedAnswer === undefined) {
-        unanswered++;
-      } else if (Number(answer.selectedAnswer) === Number(question.correct_answer)) {
-        correct++;
-        obtainedMarks += questionMarks;
-      } else {
-        wrong++;
-        obtainedMarks -= questionNegativeMarks;
-      }
-    });
-
-    obtainedMarks = Math.max(0, obtainedMarks);
-    const percentage = totalMarks > 0 ? Math.round((obtainedMarks / totalMarks) * 100) : 0;
 
     // Save result atomically
     const resultId = generateUUID();
@@ -536,12 +582,10 @@ export async function autoSubmitExpiredAttempts(examId) {
     if (expiredAttempts.length === 0) return { submittedCount: 0 };
 
     // 4. Fetch questions for grading
-    const canUseQuestionNegativeMarks = await supportsQuestionNegativeMarks();
-    const questionQuery = canUseQuestionNegativeMarks
-      ? 'SELECT id, correct_answer, marks, negative_marks FROM questions WHERE exam_id = ?'
-      : 'SELECT id, correct_answer, marks FROM questions WHERE exam_id = ?';
-
-    const [questions] = await pool.execute(questionQuery, [examId]);
+    const [questions] = await pool.execute(
+      'SELECT id, type, text, model_answer, marks, negative_marks, correct_answer FROM questions WHERE exam_id = ?',
+      [examId]
+    );
     const defaultMarks = Number(exam.marks_per_question ?? 1) || 1;
     const defaultNegativeMarks = Number(exam.negative_marks ?? 0) || 0;
 
@@ -558,7 +602,7 @@ export async function autoSubmitExpiredAttempts(examId) {
         let totalMarks = 0;
         let obtainedMarks = 0;
 
-        questions.forEach(question => {
+        for (const question of questions) {
           const qMarks = Number(question.marks ?? defaultMarks) || defaultMarks;
           const qNegMarks = question.negative_marks === null || question.negative_marks === undefined
             ? defaultNegativeMarks
@@ -567,18 +611,53 @@ export async function autoSubmitExpiredAttempts(examId) {
           totalMarks += qMarks;
 
           const ans = answers.find(a => a.questionId === question.id);
-          if (!ans || ans.selectedAnswer === null || ans.selectedAnswer === undefined) {
-            unanswered++;
-          } else if (Number(ans.selectedAnswer) === Number(question.correct_answer)) {
-            correct++;
-            obtainedMarks += qMarks;
-          } else {
-            wrong++;
-            obtainedMarks -= qNegMarks;
-          }
-        });
+          const isAudioType = ['text-audio', 'audio-text', 'audio-audio'].includes(question.type);
 
-        obtainedMarks = Math.max(0, obtainedMarks);
+          if (isAudioType) {
+            const hasSpoken = Boolean(ans?.audioAnswer && String(ans.audioAnswer).trim());
+            const hasWritten = Boolean(ans?.textAnswer && String(ans.textAnswer).trim());
+
+            if (!ans || (!hasSpoken && !hasWritten)) {
+              unanswered++;
+            } else {
+              if (!ans.evaluation || ans.evaluation.evaluationStatus === 'pending') {
+                try {
+                  const evalRes = await gradeCandidateAnswer({
+                    questionType: question.type,
+                    questionText: question.text,
+                    modelAnswer: question.model_answer,
+                    maxMarks: qMarks,
+                    audioAnswer: ans.audioAnswer,
+                    textAnswer: ans.textAnswer
+                  });
+                  ans.evaluation = evalRes;
+                } catch (evalErr) {
+                  console.warn('[Auto-submit] AI Grading failed for question', question.id, evalErr.message);
+                }
+              }
+
+              const qScore = ans.evaluation?.score !== undefined ? Number(ans.evaluation.score) : 0;
+              obtainedMarks += qScore;
+              if (qScore >= qMarks * 0.5) {
+                correct++;
+              } else {
+                wrong++;
+              }
+            }
+          } else {
+            if (!ans || ans.selectedAnswer === null || ans.selectedAnswer === undefined) {
+              unanswered++;
+            } else if (Number(ans.selectedAnswer) === Number(question.correct_answer)) {
+              correct++;
+              obtainedMarks += qMarks;
+            } else {
+              wrong++;
+              obtainedMarks -= qNegMarks;
+            }
+          }
+        }
+
+        obtainedMarks = Math.max(0, Math.round(obtainedMarks * 10) / 10);
         const percentage = totalMarks > 0 ? Math.round((obtainedMarks / totalMarks) * 100) : 0;
 
         // Calculate appropriate submitted_at timestamp
@@ -596,9 +675,9 @@ export async function autoSubmitExpiredAttempts(examId) {
         // Update attempt
         await connection.execute(
           `UPDATE exam_attempts 
-           SET is_submitted = 1, submitted_at = ? 
+           SET is_submitted = 1, submitted_at = ?, answers = ? 
            WHERE id = ? AND is_submitted = 0`,
-          [formattedSubmittedAt, attempt.id]
+          [formattedSubmittedAt, JSON.stringify(answers), attempt.id]
         );
 
         // Upsert result
@@ -664,6 +743,7 @@ router.post('/exam/:examId/auto-submit-expired', async (req, res) => {
 // GET ATTEMPTS FOR EXAM
 // ============================================================
 router.get('/exam/:examId', async (req, res) => {
+  let connection;
   try {
     await ensureAttemptColumns();
     const { examId } = req.params;
@@ -671,7 +751,12 @@ router.get('/exam/:examId', async (req, res) => {
     // Automatically auto-submit any expired attempts before returning
     await autoSubmitExpiredAttempts(examId);
 
-    const [attempts] = await pool.execute(
+    connection = await pool.getConnection();
+    try {
+      await connection.query('SET SESSION sort_buffer_size = 33554432');
+    } catch {}
+
+    const [attempts] = await connection.query(
       `SELECT ea.*, c.name, c.usn, c.email, c.department, c.college, c.section,
               c.device_name as candidate_device_name,
               c.device_type as candidate_device_type,
@@ -692,6 +777,304 @@ router.get('/exam/:examId', async (req, res) => {
   } catch (error) {
     console.error('Get attempts error:', error);
     res.status(500).json({ error: error.message });
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// ============================================================
+// TRIGGER AI GRADING FOR ATTEMPT
+// ============================================================
+router.post('/:id/grade-ai', async (req, res) => {
+  let connection;
+  try {
+    const { id } = req.params;
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const [attempts] = await connection.execute(
+      'SELECT * FROM exam_attempts WHERE id = ? FOR UPDATE',
+      [id]
+    );
+
+    if (attempts.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ error: 'Attempt not found' });
+    }
+
+    const attempt = attempts[0];
+    const answers = safeJsonParse(attempt.answers, []);
+
+    const [exams] = await connection.execute(
+      'SELECT marks_per_question, negative_marks FROM exams WHERE id = ?',
+      [attempt.exam_id]
+    );
+    const examSettings = exams[0] || {};
+    const defaultMarks = Number(examSettings.marks_per_question ?? 1) || 1;
+    const defaultNegativeMarks = Number(examSettings.negative_marks ?? 0) || 0;
+
+    const [questions] = await connection.execute(
+      'SELECT id, type, text, model_answer, marks, negative_marks, correct_answer FROM questions WHERE exam_id = ?',
+      [attempt.exam_id]
+    );
+
+    let correct = 0, wrong = 0, unanswered = 0;
+    let totalMarks = 0;
+    let obtainedMarks = 0;
+
+    for (const question of questions) {
+      const questionMarks = Number(question.marks ?? defaultMarks) || defaultMarks;
+      const questionNegativeMarks = question.negative_marks === null || question.negative_marks === undefined
+        ? defaultNegativeMarks
+        : Number(question.negative_marks) || 0;
+
+      totalMarks += questionMarks;
+
+      let answer = answers.find(a => a.questionId === question.id);
+      const isAudioType = ['text-audio', 'audio-text', 'audio-audio'].includes(question.type);
+
+      if (isAudioType) {
+        const hasSpoken = Boolean(answer?.audioAnswer && String(answer.audioAnswer).trim());
+        const hasWritten = Boolean(answer?.textAnswer && String(answer.textAnswer).trim());
+
+        if (!answer || (!hasSpoken && !hasWritten)) {
+          unanswered++;
+        } else {
+          const evalRes = await gradeCandidateAnswer({
+            questionType: question.type,
+            questionText: question.text,
+            modelAnswer: question.model_answer,
+            maxMarks: questionMarks,
+            audioAnswer: answer.audioAnswer,
+            textAnswer: answer.textAnswer
+          });
+          answer.evaluation = evalRes;
+
+          const qScore = Number(evalRes.score) || 0;
+          obtainedMarks += qScore;
+          if (qScore >= questionMarks * 0.5) {
+            correct++;
+          } else {
+            wrong++;
+          }
+        }
+      } else {
+        if (!answer || answer.selectedAnswer === null || answer.selectedAnswer === undefined) {
+          unanswered++;
+        } else if (Number(answer.selectedAnswer) === Number(question.correct_answer)) {
+          correct++;
+          obtainedMarks += questionMarks;
+        } else {
+          wrong++;
+          obtainedMarks -= questionNegativeMarks;
+        }
+      }
+    }
+
+    obtainedMarks = Math.max(0, Math.round(obtainedMarks * 10) / 10);
+    const percentage = totalMarks > 0 ? Math.round((obtainedMarks / totalMarks) * 100) : 0;
+
+    await connection.execute(
+      'UPDATE exam_attempts SET answers = ? WHERE id = ?',
+      [JSON.stringify(answers), id]
+    );
+
+    const resultId = generateUUID();
+    await connection.execute(
+      `INSERT INTO exam_results (
+        id, attempt_id, candidate_id, exam_id, total_questions,
+        correct_answers, wrong_answers, unanswered, total_marks,
+        obtained_marks, percentage
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        total_questions = VALUES(total_questions),
+        correct_answers = VALUES(correct_answers),
+        wrong_answers = VALUES(wrong_answers),
+        unanswered = VALUES(unanswered),
+        total_marks = VALUES(total_marks),
+        obtained_marks = VALUES(obtained_marks),
+        percentage = VALUES(percentage)`,
+      [
+        resultId, id, attempt.candidate_id, attempt.exam_id,
+        questions.length, correct, wrong, unanswered,
+        totalMarks, obtainedMarks, percentage
+      ]
+    );
+
+    await connection.commit();
+
+    res.json({
+      success: true,
+      data: {
+        attemptId: id,
+        totalQuestions: questions.length,
+        correctAnswers: correct,
+        wrongAnswers: wrong,
+        unanswered,
+        totalMarks,
+        obtainedMarks,
+        percentage,
+        answers
+      },
+      message: 'AI grading completed successfully'
+    });
+  } catch (error) {
+    if (connection) await connection.rollback();
+    console.error('Trigger AI grading error:', error);
+    res.status(500).json({ error: error.message });
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// ============================================================
+// MANUAL OVERRIDE QUESTION SCORE FOR ATTEMPT
+// ============================================================
+router.post('/:id/override-score', async (req, res) => {
+  let connection;
+  try {
+    const { id } = req.params;
+    const { questionId, score, feedback } = req.body;
+
+    if (!questionId || score === undefined) {
+      return res.status(400).json({ error: 'Question ID and score are required' });
+    }
+
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const [attempts] = await connection.execute(
+      'SELECT * FROM exam_attempts WHERE id = ? FOR UPDATE',
+      [id]
+    );
+
+    if (attempts.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ error: 'Attempt not found' });
+    }
+
+    const attempt = attempts[0];
+    const answers = safeJsonParse(attempt.answers, []);
+
+    const [questions] = await connection.execute(
+      'SELECT id, type, marks, negative_marks, correct_answer FROM questions WHERE exam_id = ?',
+      [attempt.exam_id]
+    );
+
+    const [exams] = await connection.execute(
+      'SELECT marks_per_question, negative_marks FROM exams WHERE id = ?',
+      [attempt.exam_id]
+    );
+    const examSettings = exams[0] || {};
+    const defaultMarks = Number(examSettings.marks_per_question ?? 1) || 1;
+    const defaultNegativeMarks = Number(examSettings.negative_marks ?? 0) || 0;
+
+    let targetAnswer = answers.find(a => a.questionId === questionId);
+    if (!targetAnswer) {
+      targetAnswer = { questionId, selectedAnswer: 0 };
+      answers.push(targetAnswer);
+    }
+
+    const targetQuestion = questions.find(q => q.id === questionId);
+    const qMaxMarks = targetQuestion ? Number(targetQuestion.marks || defaultMarks) : 1;
+    const finalScore = Math.max(0, Math.min(qMaxMarks, Number(score) || 0));
+
+    targetAnswer.evaluation = {
+      score: finalScore,
+      maxMarks: qMaxMarks,
+      percentage: Math.round((finalScore / qMaxMarks) * 100),
+      transcript: targetAnswer.evaluation?.transcript || '',
+      feedback: feedback || targetAnswer.evaluation?.feedback || 'Score manually overridden by instructor.',
+      evaluationStatus: 'manual',
+      evaluatedAt: new Date().toISOString()
+    };
+
+    let correct = 0, wrong = 0, unanswered = 0;
+    let totalMarks = 0;
+    let obtainedMarks = 0;
+
+    for (const q of questions) {
+      const qMarks = Number(q.marks ?? defaultMarks) || defaultMarks;
+      const qNegMarks = q.negative_marks === null || q.negative_marks === undefined
+        ? defaultNegativeMarks
+        : Number(q.negative_marks) || 0;
+
+      totalMarks += qMarks;
+
+      const a = answers.find(ans => ans.questionId === q.id);
+      const isAudioType = ['text-audio', 'audio-text', 'audio-audio'].includes(q.type);
+
+      if (isAudioType) {
+        if (!a || (!a.audioAnswer && !a.textAnswer && !a.evaluation)) {
+          unanswered++;
+        } else {
+          const s = a.evaluation?.score !== undefined ? Number(a.evaluation.score) : 0;
+          obtainedMarks += s;
+          if (s >= qMarks * 0.5) correct++;
+          else wrong++;
+        }
+      } else {
+        if (!a || a.selectedAnswer === null || a.selectedAnswer === undefined) {
+          unanswered++;
+        } else if (Number(a.selectedAnswer) === Number(q.correct_answer)) {
+          correct++;
+          obtainedMarks += qMarks;
+        } else {
+          wrong++;
+          obtainedMarks -= qNegMarks;
+        }
+      }
+    }
+
+    obtainedMarks = Math.max(0, Math.round(obtainedMarks * 10) / 10);
+    const percentage = totalMarks > 0 ? Math.round((obtainedMarks / totalMarks) * 100) : 0;
+
+    await connection.execute(
+      'UPDATE exam_attempts SET answers = ? WHERE id = ?',
+      [JSON.stringify(answers), id]
+    );
+
+    const resultId = generateUUID();
+    await connection.execute(
+      `INSERT INTO exam_results (
+        id, attempt_id, candidate_id, exam_id, total_questions,
+        correct_answers, wrong_answers, unanswered, total_marks,
+        obtained_marks, percentage
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        total_questions = VALUES(total_questions),
+        correct_answers = VALUES(correct_answers),
+        wrong_answers = VALUES(wrong_answers),
+        unanswered = VALUES(unanswered),
+        total_marks = VALUES(total_marks),
+        obtained_marks = VALUES(obtained_marks),
+        percentage = VALUES(percentage)`,
+      [
+        resultId, id, attempt.candidate_id, attempt.exam_id,
+        questions.length, correct, wrong, unanswered,
+        totalMarks, obtainedMarks, percentage
+      ]
+    );
+
+    await connection.commit();
+
+    res.json({
+      success: true,
+      data: {
+        attemptId: id,
+        totalMarks,
+        obtainedMarks,
+        percentage,
+        answers
+      },
+      message: 'Score updated successfully'
+    });
+  } catch (error) {
+    if (connection) await connection.rollback();
+    console.error('Manual score override error:', error);
+    res.status(500).json({ error: error.message });
+  } finally {
+    if (connection) connection.release();
   }
 });
 

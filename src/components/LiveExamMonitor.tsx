@@ -164,6 +164,16 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
   const maxTabSwitches = exam?.settings?.maxTabSwitches ?? 3;
   const totalQuestions = exam?.questions?.length || 0;
 
+  // Helper to determine if an answer is answered (supports MCQ, Audio, and Text responses)
+  const isAnswerFilled = (a?: { selectedAnswer?: number | null; audioAnswer?: string; textAnswer?: string | null } | null) => {
+    if (!a) return false;
+    return (
+      (a.selectedAnswer !== null && a.selectedAnswer !== undefined) ||
+      Boolean(a.audioAnswer) ||
+      (a.textAnswer !== undefined && a.textAnswer !== null && String(a.textAnswer).trim().length > 0)
+    );
+  };
+
   const isExamExpired = useMemo(() => {
     if (!exam?.endDateTime) return false;
     const endDate = parseExamScheduleDate(exam.endDateTime);
@@ -228,7 +238,7 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
       }
 
       const answeredCount = attempt?.answers
-        ? attempt.answers.filter(a => a.selectedAnswer !== null && a.selectedAnswer !== undefined).length
+        ? attempt.answers.filter(isAnswerFilled).length
         : 0;
 
       const progressPct = totalQuestions > 0 ? Math.round((answeredCount / totalQuestions) * 100) : 0;
@@ -308,7 +318,7 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
         }
 
         const answeredCount = attempt.answers
-          ? attempt.answers.filter(a => a.selectedAnswer !== null && a.selectedAnswer !== undefined).length
+          ? attempt.answers.filter(isAnswerFilled).length
           : 0;
 
         const progressPct = totalQuestions > 0 ? Math.round((answeredCount / totalQuestions) * 100) : 0;
@@ -1231,7 +1241,9 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
                 <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5 pt-1">
                   {exam.questions.map((q, qIndex) => {
                     const ans = selectedCandidate.attempt?.answers?.find(a => a.questionId === q.id);
-                    const isAnswered = ans && ans.selectedAnswer !== null && ans.selectedAnswer !== undefined;
+                    const isAnswered = isAnswerFilled(ans);
+                    const isAudio = Boolean(ans?.audioAnswer);
+                    const isText = Boolean(ans?.textAnswer && String(ans.textAnswer).trim().length > 0);
 
                     return (
                       <div
@@ -1241,11 +1253,19 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
                             ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-bold'
                             : 'bg-gray-50 border-gray-200 text-gray-400'
                         }`}
-                        title={`Q${qIndex + 1}: ${isAnswered ? `Answered (Option ${(ans.selectedAnswer as number) + 1})` : 'Not answered'}`}
+                        title={`Q${qIndex + 1}: ${
+                          isAnswered
+                            ? isAudio
+                              ? 'Voice Audio Answer Recorded'
+                              : isText
+                              ? `Text Answer: "${ans?.textAnswer}"`
+                              : `Option ${(ans!.selectedAnswer as number) + 1}`
+                            : 'Not answered'
+                        }`}
                       >
                         <div className="text-[10px] text-gray-500">Q{qIndex + 1}</div>
                         <div className="text-xs font-black mt-0.5">
-                          {isAnswered ? `✓` : `○`}
+                          {isAnswered ? (isAudio ? '🎙️' : isText ? '📝' : '✓') : '○'}
                         </div>
                       </div>
                     );

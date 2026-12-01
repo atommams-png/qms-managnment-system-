@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import JSZip from 'jszip';
 import { Exam, Candidate, ExamResult, ExamAttempt } from './types';
 import { parseQuestionContent } from '@/components/FormattedQuestionText';
 
@@ -2865,7 +2866,21 @@ export async function exportQuestionPaperPdf(
     const qNum = idx + 1;
     const marks = safeNum(q.marks, 1);
     const negMarks = Math.abs(safeNum(q.negativeMarks ?? examNegMarks, 0));
-    const typeLabel = q.type === 'mcq' ? 'MCQ' : q.type === 'mcq-image' ? 'MCQ + Image' : q.type === 'true-false' ? 'True/False' : 'Reading Comprehension';
+    const typeLabel = q.type === 'mcq'
+      ? 'MCQ'
+      : q.type === 'mcq-image'
+      ? 'MCQ + Image'
+      : q.type === 'true-false'
+      ? 'True/False'
+      : q.type === 'reading-comprehension'
+      ? 'Reading Comprehension'
+      : q.type === 'text-audio'
+      ? 'Text → Audio'
+      : q.type === 'audio-text'
+      ? 'Audio → Text'
+      : q.type === 'audio-audio'
+      ? 'Audio → Audio'
+      : (q.type || 'MCQ');
 
     // Parse question text into prose and code blocks
     const contentBlocks = parseQuestionContent(q.text || '');
@@ -3301,4 +3316,939 @@ export async function exportQuestionPaperPdf(
 
   const cleanName = exam.name.replace(/[^a-zA-Z0-9_-]/g, '_');
   doc.save(`${cleanName}_Question_Paper.pdf`);
+}
+
+// =========================================================================
+// INDIVIDUAL STUDENT BREAKDOWN PDF & ALL-STUDENTS ZIP EXPORT
+// =========================================================================
+
+function sanitizeFilenamePart(value: string, fallback: string): string {
+  const cleaned = String(value || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || fallback;
+}
+
+function getQuestionTypeLabel(type: string): string {
+  switch (type) {
+    case 'mcq': return 'MCQ';
+    case 'mcq-image': return 'MCQ + Image';
+    case 'true-false': return 'True/False';
+    case 'reading-comprehension': return 'Reading Comprehension';
+    case 'text-audio': return 'Text -> Audio';
+    case 'audio-text': return 'Audio -> Text';
+    case 'audio-audio': return 'Audio -> Audio';
+    default: return type || 'MCQ';
+  }
+}
+
+function getOptionTag(type: string, idx: number, optText?: string): string {
+  if (type === 'true-false') {
+    if (optText?.trim().toLowerCase() === 'true' || idx === 0) return 'T';
+    return 'F';
+  }
+  return String.fromCharCode(65 + idx);
+}
+
+function computeCandidateSummary(
+  exam: Exam,
+  result?: ExamResult,
+  attempt?: ExamAttempt
+) {
+  const questions = exam.questions || [];
+  const defaultMarks = safeNum(exam.settings?.marksPerQuestion, 1) || 1;
+  const examNegMarks = Math.abs(safeNum(exam.settings?.negativeMarks, 0));
+
+  let correct = 0;
+  let wrong = 0;
+  let skipped = 0;
+  let totalMarks = 0;
+  let obtainedMarks = 0;
+
+  const sectionTotals = new Map<string, { total: number; obtained: number; correct: number; count: number }>();
+
+  for (const q of questions) {
+    const qMarks = safeNum(q.marks, defaultMarks) || defaultMarks;
+    const qNeg = q.negativeMarks === null || q.negativeMarks === undefined
+      ? examNegMarks
+      : Math.abs(safeNum(q.negativeMarks, 0));
+    totalMarks += qMarks;
+
+    const secName = (q.section && q.section.trim()) || 'General';
+    const secEntry = sectionTotals.get(secName) ?? { total: 0, obtained: 0, correct: 0, count: 0 };
+    secEntry.total += qMarks;
+    secEntry.count += 1;
+
+    const ans = attempt?.answers?.find(a => a.questionId === q.id);
+    const isAudio = ['text-audio', 'audio-text', 'audio-audio'].includes(q.type);
+    const hasAnswer = isAudio
+      ? Boolean(ans?.audioAnswer || ans?.textAnswer || ans?.evaluation)
+      : (ans !== undefined && ans.selectedAnswer !== null && ans.selectedAnswer !== undefined);
+
+    if (!hasAnswer) {
+      skipped++;
+    } else if (isAudio) {
+      const evalScore = ans?.evaluation?.score !== undefined ? safeNum(ans.evaluation.score, 0) : 0;
+      obtainedMarks += evalScore;
+      secEntry.obtained += evalScore;
+      if (evalScore >= qMarks * 0.5) {
+        correct++;
+        secEntry.correct += 1;
+      } else {
+        wrong++;
+      }
+    } else if (Number(ans!.selectedAnswer) === Number(q.correctAnswer)) {
+      correct++;
+      obtainedMarks += qMarks;
+      secEntry.obtained += qMarks;
+      secEntry.correct += 1;
+    } else {
+      wrong++;
+      obtainedMarks -= qNeg;
+      secEntry.obtained -= qNeg;
+    }
+
+    sectionTotals.set(secName, secEntry);
+  }
+
+  obtainedMarks = Math.max(0, Math.round(obtainedMarks * 100) / 100);
+  const computedPct = totalMarks > 0 ? Math.round((obtainedMarks / totalMarks) * 100) : 0;
+
+  return {
+    correctAnswers: result?.correctAnswers ?? correct,
+    wrongAnswers: result?.wrongAnswers ?? wrong,
+    unanswered: result?.unanswered ?? Math.max(0, questions.length - (result ? (result.correctAnswers + result.wrongAnswers) : (correct + wrong))),
+    totalMarks: result?.totalMarks ?? totalMarks,
+    obtainedMarks: result?.obtainedMarks !== undefined ? safeNum(result.obtainedMarks, obtainedMarks) : obtainedMarks,
+    percentage: result?.percentage !== undefined ? safeNum(result.percentage, computedPct) : computedPct,
+    sectionBreakdown: Array.from(sectionTotals.entries()).map(([section, data]) => ({
+      section,
+      total: data.total,
+      obtained: Math.max(0, Math.round(data.obtained * 100) / 100),
+      correct: data.correct,
+      count: data.count,
+      percent: data.total > 0 ? Math.round((Math.max(0, data.obtained) / data.total) * 100) : 0,
+    })),
+  };
+}
+
+function buildStudentBreakdownPdfDoc(
+  exam: Exam,
+  candidate: Candidate,
+  result: ExamResult | undefined,
+  attempt: ExamAttempt | undefined,
+  logoDataUrl: string | null
+): jsPDF {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = 210;
+  const pageHeight = 297;
+  const leftMargin = 12;
+  const rightMargin = 12;
+  const topMargin = 16;
+  const bottomMargin = 14;
+  const contentWidth = pageWidth - leftMargin - rightMargin; // 186mm
+
+  const questions = exam.questions || [];
+  const examNegMarks = Math.abs(safeNum(exam.settings?.negativeMarks, 0));
+  const summary = computeCandidateSummary(exam, result, attempt);
+  const isPassed = summary.percentage >= 50;
+  const hasAttempted = Boolean(attempt && (attempt.isSubmitted || (attempt.answers && attempt.answers.length > 0)));
+  const maxTabSwitches = safeNum(exam.settings?.maxTabSwitches, 0);
+  const statusLabel = !hasAttempted
+    ? 'Not Attempted'
+    : maxTabSwitches > 0 && safeNum(attempt?.tabSwitches, 0) >= maxTabSwitches
+    ? 'Limit Exceeded'
+    : 'Normal Submit';
+
+  // Passage map so grouped reading-comprehension questions always resolve their passage
+  const passageMap: Record<string, string> = {};
+  for (const q of questions) {
+    if (q.type === 'reading-comprehension' && q.passage && q.passageGroupId) {
+      passageMap[q.passageGroupId] = q.passage;
+    }
+  }
+
+  let currentY = topMargin;
+
+  const drawPageHeaderAndFooter = (isFirstPage: boolean) => {
+    if (logoDataUrl) {
+      try {
+        doc.addImage(logoDataUrl, 'PNG', leftMargin, 4, 30, 10);
+      } catch {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(12);
+        doc.setTextColor(0, 128, 55);
+        doc.text('ATOM QMS', leftMargin, 10.5);
+      }
+    } else {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(12);
+      doc.setTextColor(0, 128, 55);
+      doc.text('ATOM QMS', leftMargin, 10.5);
+    }
+
+    if (!isFirstPage) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(100, 116, 139);
+      doc.text(
+        `${exam.name} (${exam.code})  •  ${candidate.name} (${candidate.usn || 'N/A'})`,
+        leftMargin + 34,
+        10.5
+      );
+      doc.setDrawColor(226, 232, 240);
+      doc.line(leftMargin, 14.5, pageWidth - rightMargin, 14.5);
+    }
+
+    doc.setDrawColor(226, 232, 240);
+    doc.line(leftMargin, pageHeight - 10, pageWidth - rightMargin, pageHeight - 10);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `ATOM QMS | Individual Candidate Report | ${candidate.name} (${candidate.usn || 'N/A'})`,
+      leftMargin,
+      pageHeight - 6
+    );
+  };
+
+  const ensureSpace = (neededHeight: number) => {
+    if (currentY + neededHeight > pageHeight - bottomMargin) {
+      doc.addPage();
+      drawPageHeaderAndFooter(false);
+      currentY = topMargin;
+    }
+  };
+
+  // =========================================================================
+  // PAGE 1 HEADER & CANDIDATE BREAKDOWN BANNER
+  // =========================================================================
+  drawPageHeaderAndFooter(true);
+  currentY = 17;
+
+  // Top Exam Title Strip
+  doc.setFillColor(0, 128, 55);
+  doc.roundedRect(leftMargin, currentY, contentWidth, 10, 2, 2, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(255, 255, 255);
+  doc.text(`INDIVIDUAL CANDIDATE REPORT  •  ${exam.name}`, leftMargin + 4, currentY + 6.4);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.text(`Code: ${exam.code}`, pageWidth - rightMargin - 4, currentY + 6.3, { align: 'right' });
+  currentY += 12.5;
+
+  // Candidate Header Card (matching Candidate Breakdown Dialog)
+  const headerCardH = 30;
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(187, 247, 208); // emerald-200
+  doc.roundedRect(leftMargin, currentY, contentWidth, headerCardH, 2, 2, 'FD');
+
+  // Left: Candidate Breakdown Badge + USN
+  doc.setFillColor(209, 250, 229);
+  doc.roundedRect(leftMargin + 4, currentY + 3.5, 34, 4.8, 1.5, 1.5, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7);
+  doc.setTextColor(6, 95, 70);
+  doc.text('Candidate Breakdown', leftMargin + 21, currentY + 6.8, { align: 'center' });
+
+  doc.setFont('courier', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  doc.text(`USN: ${candidate.usn || 'N/A'}`, leftMargin + 41, currentY + 6.8);
+
+  // Student Name
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(candidate.name || 'Candidate', leftMargin + 4, currentY + 14.5);
+
+  // Student Details Line
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  const deptSec = `${candidate.department || 'General'}${candidate.section ? ` (Sec ${candidate.section})` : ''}`;
+  const collegePart = candidate.college ? `  •  ${candidate.college}` : '';
+  const detailLine = doc.splitTextToSize(`${candidate.email || 'N/A'}  •  ${deptSec}${collegePart}`, 115);
+  doc.text(detailLine[0] || '', leftMargin + 4, currentY + 19.5);
+
+  // Right: Overall Score Box
+  const scoreBoxW = 58;
+  const scoreBoxH = 16.5;
+  const scoreBoxX = pageWidth - rightMargin - scoreBoxW - 4;
+  const scoreBoxY = currentY + 3.5;
+  doc.setFillColor(236, 253, 245);
+  doc.setDrawColor(167, 243, 208);
+  doc.roundedRect(scoreBoxX, scoreBoxY, scoreBoxW, scoreBoxH, 2, 2, 'FD');
+
+  doc.setDrawColor(167, 243, 208);
+  doc.line(scoreBoxX + scoreBoxW * 0.54, scoreBoxY + 2.5, scoreBoxX + scoreBoxW * 0.54, scoreBoxY + scoreBoxH - 2.5);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.5);
+  doc.setTextColor(4, 120, 87);
+  doc.text('TOTAL SCORE', scoreBoxX + scoreBoxW * 0.27, scoreBoxY + 5, { align: 'center' });
+  doc.text('PERCENTAGE', scoreBoxX + scoreBoxW * 0.77, scoreBoxY + 5, { align: 'center' });
+
+  doc.setFontSize(11);
+  doc.setTextColor(6, 78, 59);
+  doc.text(
+    `${formatMarks(summary.obtainedMarks)} / ${formatMarks(summary.totalMarks)}`,
+    scoreBoxX + scoreBoxW * 0.27,
+    scoreBoxY + 11.5,
+    { align: 'center' }
+  );
+  doc.setTextColor(isPassed ? 0 : 190, isPassed ? 128 : 18, isPassed ? 55 : 60);
+  doc.text(
+    formatPct(summary.percentage),
+    scoreBoxX + scoreBoxW * 0.77,
+    scoreBoxY + 11.5,
+    { align: 'center' }
+  );
+
+  // Summary Metric Chips Row inside bottom of header card
+  const chipY = currentY + 22.5;
+  let chipX = leftMargin + 4;
+  const drawChip = (label: string, fill: [number, number, number], textRgb: [number, number, number]) => {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    const w = doc.getTextWidth(label) + 5.5;
+    doc.setFillColor(fill[0], fill[1], fill[2]);
+    doc.roundedRect(chipX, chipY, w, 5.2, 1.2, 1.2, 'F');
+    doc.setTextColor(textRgb[0], textRgb[1], textRgb[2]);
+    doc.text(label, chipX + w / 2, chipY + 3.6, { align: 'center' });
+    chipX += w + 2;
+  };
+
+  drawChip(`Correct: ${summary.correctAnswers}`, [209, 250, 229], [6, 95, 70]);
+  drawChip(`Wrong: ${summary.wrongAnswers}`, [255, 228, 230], [159, 18, 57]);
+  drawChip(`Skipped: ${summary.unanswered}`, [226, 232, 240], [51, 65, 85]);
+  const deviceLabel = attempt?.deviceName || candidate.deviceName || 'Desktop';
+  drawChip(`Device: ${deviceLabel}`, [241, 245, 249], [51, 65, 85]);
+  drawChip(`Tab Switches: ${attempt?.tabSwitches ?? 0}`, [254, 243, 199], [146, 64, 14]);
+  drawChip(
+    hasAttempted ? (isPassed ? 'PASSED' : 'FAILED') : statusLabel.toUpperCase(),
+    !hasAttempted ? [226, 232, 240] : isPassed ? [0, 128, 55] : [225, 29, 72],
+    !hasAttempted ? [51, 65, 85] : [255, 255, 255]
+  );
+
+  currentY += headerCardH + 3.5;
+
+  // Compact Section-wise Breakdown Table (if sections exist)
+  if (summary.sectionBreakdown.length > 0 && !(summary.sectionBreakdown.length === 1 && summary.sectionBreakdown[0].section === 'General')) {
+    autoTable(doc, {
+      startY: currentY,
+      head: [['Section', 'Questions', 'Correct', 'Score', 'Percentage']],
+      body: summary.sectionBreakdown.map(s => [
+        s.section,
+        String(s.count),
+        `${s.correct} / ${s.count}`,
+        `${formatMarks(s.obtained)} / ${formatMarks(s.total)}`,
+        `${s.percent}%`,
+      ]),
+      theme: 'grid',
+      headStyles: {
+        fillColor: [241, 245, 249],
+        textColor: [30, 41, 59],
+        fontStyle: 'bold',
+        fontSize: 7.5,
+      },
+      styles: {
+        fontSize: 7.5,
+        cellPadding: 1.5,
+        textColor: [30, 41, 59],
+      },
+      columnStyles: {
+        1: { halign: 'center', cellWidth: 22 },
+        2: { halign: 'center', cellWidth: 24 },
+        3: { halign: 'center', cellWidth: 28 },
+        4: { halign: 'center', cellWidth: 24, fontStyle: 'bold' },
+      },
+      margin: { left: leftMargin, right: rightMargin },
+    });
+    currentY = (doc as any).lastAutoTable.finalY + 4;
+  }
+
+  // =========================================================================
+  // QUESTION-BY-QUESTION BREAKDOWN CARDS
+  // =========================================================================
+  if (questions.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(9.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text('No questions found for this exam.', leftMargin, currentY + 6);
+  }
+
+  questions.forEach((q, idx) => {
+    const qNum = idx + 1;
+    const qMarks = safeNum(q.marks, 1);
+    const qNegMarks = q.negativeMarks === null || q.negativeMarks === undefined
+      ? examNegMarks
+      : Math.abs(safeNum(q.negativeMarks, 0));
+
+    const ans = attempt?.answers?.find(a => a.questionId === q.id);
+    const isAudioQuestion = ['text-audio', 'audio-text', 'audio-audio'].includes(q.type);
+    const hasCandidateAnswer = isAudioQuestion
+      ? Boolean(ans?.audioAnswer || ans?.textAnswer || ans?.evaluation)
+      : (ans !== undefined && ans.selectedAnswer !== null && ans.selectedAnswer !== undefined);
+
+    const evalScore = ans?.evaluation?.score !== undefined ? safeNum(ans.evaluation.score, 0) : null;
+    const isCorrect = isAudioQuestion
+      ? (evalScore !== null && evalScore >= qMarks * 0.5)
+      : (hasCandidateAnswer && Number(ans?.selectedAnswer) === Number(q.correctAnswer));
+    const isWrong = isAudioQuestion
+      ? (evalScore !== null && evalScore < qMarks * 0.5)
+      : (hasCandidateAnswer && Number(ans?.selectedAnswer) !== Number(q.correctAnswer));
+
+    const earnedMarks = isAudioQuestion
+      ? (evalScore !== null ? evalScore : 0)
+      : (isCorrect ? qMarks : isWrong ? -qNegMarks : 0);
+
+    const selectedIdx = hasCandidateAnswer && !isAudioQuestion ? Number(ans!.selectedAnswer) : null;
+    const correctIdx = Number(q.correctAnswer ?? 0);
+
+    const cardLeft = leftMargin;
+    const cardWidth = contentWidth;
+    const cardPad = 3.5;
+    const innerLeft = cardLeft + cardPad;
+    const innerWidth = cardWidth - cardPad * 2;
+
+    // 1. Measure Question Header Row (Question X | Type | Section | Marks | Status Pill)
+    const headerRowH = 6.5;
+
+    // 2. Measure Reading Passage (if reading-comprehension)
+    const passageText = q.type === 'reading-comprehension'
+      ? (q.passage || (q.passageGroupId ? passageMap[q.passageGroupId] : '') || '')
+      : '';
+    let passageLines: string[] = [];
+    let passageH = 0;
+    if (passageText) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.8);
+      passageLines = doc.splitTextToSize(passageText, innerWidth - 6);
+      passageH = passageLines.length * 3.3 + 6.5 + 2.0;
+    }
+
+    // 3. Measure Question Content Blocks (Text + Code Blocks)
+    const contentBlocks = parseQuestionContent(q.text || '');
+    const measuredBlocks: Array<
+      | { kind: 'text'; lines: string[]; height: number }
+      | { kind: 'code'; language: string; codeLines: string[]; rawLineCount: number; height: number }
+    > = [];
+
+    contentBlocks.forEach((block) => {
+      if (block.type === 'code') {
+        const rawLines = block.content.split('\n');
+        const wrappedCodeLines: string[] = [];
+        doc.setFont('courier', 'normal');
+        doc.setFontSize(7.8);
+        rawLines.forEach((line) => {
+          const expanded = line.replace(/\t/g, '    ');
+          if (expanded.length <= 84) {
+            wrappedCodeLines.push(expanded);
+          } else {
+            const chunks = doc.splitTextToSize(expanded, innerWidth - 14);
+            wrappedCodeLines.push(...chunks);
+          }
+        });
+        const h = 4.8 + wrappedCodeLines.length * 3.4 + 2.5 + 2.0;
+        measuredBlocks.push({
+          kind: 'code',
+          language: (block.language && block.language.toLowerCase() !== 'code') ? block.language : 'CODE',
+          codeLines: wrappedCodeLines,
+          rawLineCount: rawLines.length,
+          height: h,
+        });
+      } else {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9);
+        const tLines = doc.splitTextToSize(block.content, innerWidth);
+        const h = tLines.length * 4.0 + 1.5;
+        measuredBlocks.push({ kind: 'text', lines: tLines, height: h });
+      }
+    });
+
+    const blocksH = measuredBlocks.reduce((s, b) => s + b.height, 0);
+    const imgH = q.imageUrl ? 30 : 0;
+
+    // 4. Measure Answer Body (MCQ Grid OR Audio Response)
+    const optList = q.type === 'true-false' ? (q.options || []).slice(0, 2) : (q.options || []);
+    const colGap = 3.5;
+    const colW = (innerWidth - colGap) / 2;
+    const summaryStripH = !isAudioQuestion ? 5.8 : 0;
+
+    const calcOptHeight = (optIdx: number): number => {
+      if (optIdx >= optList.length) return 7;
+      const isRightAnswer = correctIdx === optIdx;
+      const isCandidateChoice = selectedIdx === optIdx;
+      const optText = optList[optIdx] ?? '';
+      const fallback = q.type === 'true-false' ? (optIdx === 0 ? 'True' : 'False') : `Option ${String.fromCharCode(65 + optIdx)}`;
+      doc.setFont('helvetica', isRightAnswer || isCandidateChoice ? 'bold' : 'normal');
+      doc.setFontSize(8);
+      const lines = doc.splitTextToSize(optText.trim() || fallback, colW - 10.5);
+      const textH = lines.length * 3.5 + 3.2;
+      const tagExtra = (isRightAnswer || isCandidateChoice) ? 3.8 : 0;
+      const optImgExtra = (q.type === 'mcq-image' && q.optionImages?.[optIdx]) ? 18 : 0;
+      return Math.max(8.0, textH + tagExtra + optImgExtra);
+    };
+
+    let answerBodyH = 0;
+    let row0H = 0;
+    let row1H = 0;
+    let audioTextLines: string[] = [];
+    let audioFeedbackLines: string[] = [];
+    let audioTranscriptLines: string[] = [];
+
+    if (isAudioQuestion) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      if (ans?.textAnswer) {
+        audioTextLines = doc.splitTextToSize(`Written Response: ${ans.textAnswer}`, innerWidth - 6);
+        answerBodyH += audioTextLines.length * 3.5 + 4;
+      } else if (ans?.audioAnswer) {
+        answerBodyH += 7;
+      } else {
+        answerBodyH += 7;
+      }
+      if (ans?.evaluation?.transcript) {
+        audioTranscriptLines = doc.splitTextToSize(`AI Transcript: "${ans.evaluation.transcript}"`, innerWidth - 6);
+        answerBodyH += audioTranscriptLines.length * 3.5 + 3;
+      }
+      if (ans?.evaluation?.feedback) {
+        audioFeedbackLines = doc.splitTextToSize(`Evaluator Feedback: ${ans.evaluation.feedback}`, innerWidth - 6);
+        answerBodyH += audioFeedbackLines.length * 3.5 + 4;
+      }
+      answerBodyH += 5;
+    } else {
+      row0H = optList.length > 0 ? Math.max(calcOptHeight(0), optList.length > 1 ? calcOptHeight(1) : 0) : 0;
+      row1H = optList.length > 2 ? Math.max(calcOptHeight(2), optList.length > 3 ? calcOptHeight(3) : 0) : 0;
+      answerBodyH = summaryStripH + row0H + (optList.length > 2 ? row1H + 2.0 : 0);
+    }
+
+    const totalCardHeight = (cardPad * 2) + headerRowH + passageH + blocksH + imgH + answerBodyH + 1.5;
+    const maxPageUsable = pageHeight - bottomMargin - topMargin;
+
+    if (currentY + totalCardHeight > pageHeight - bottomMargin) {
+      if (totalCardHeight <= maxPageUsable || currentY + 45 > pageHeight - bottomMargin) {
+        doc.addPage();
+        drawPageHeaderAndFooter(false);
+        currentY = topMargin;
+      }
+    }
+
+    // Draw Card Border & Background
+    const cardTop = currentY;
+    doc.setFillColor(255, 255, 255);
+    if (isCorrect) {
+      doc.setDrawColor(110, 231, 183); // emerald-300
+    } else if (isWrong) {
+      doc.setDrawColor(253, 164, 175); // rose-300
+    } else {
+      doc.setDrawColor(203, 213, 225); // slate-300
+    }
+    doc.roundedRect(cardLeft, cardTop, cardWidth, totalCardHeight, 2, 2, 'FD');
+
+    let itemY = cardTop + cardPad;
+
+    // A. Card Header Row
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    const qTitle = `Question ${qNum}`;
+    doc.text(qTitle, innerLeft, itemY + 3.6);
+    let badgeX = innerLeft + doc.getTextWidth(qTitle) + 3;
+
+    const drawHeaderPill = (txt: string, bg: [number, number, number], border: [number, number, number], fg: [number, number, number]) => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.8);
+      const pw = doc.getTextWidth(txt) + 4.5;
+      doc.setFillColor(bg[0], bg[1], bg[2]);
+      doc.setDrawColor(border[0], border[1], border[2]);
+      doc.roundedRect(badgeX, itemY + 0.4, pw, 4.3, 1, 1, 'FD');
+      doc.setTextColor(fg[0], fg[1], fg[2]);
+      doc.text(txt, badgeX + pw / 2, itemY + 3.4, { align: 'center' });
+      badgeX += pw + 2;
+    };
+
+    drawHeaderPill(getQuestionTypeLabel(q.type), [248, 250, 252], [203, 213, 225], [51, 65, 85]);
+    if (q.section && q.section.trim()) {
+      drawHeaderPill(q.section.trim(), [236, 253, 245], [167, 243, 208], [6, 95, 70]);
+    }
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`(+${formatMarks(qMarks)} / -${qNegMarks.toFixed(2)} marks)`, badgeX + 1, itemY + 3.4);
+
+    // Right-aligned Status Pill
+    const statusText = isCorrect
+      ? `Correct (+${formatMarks(earnedMarks)})`
+      : isWrong
+      ? `Wrong (${formatMarks(earnedMarks)})`
+      : 'Skipped (0)';
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    const statusW = doc.getTextWidth(statusText) + 6;
+    const statusX = innerLeft + innerWidth - statusW;
+    if (isCorrect) {
+      doc.setFillColor(5, 150, 105);
+      doc.setTextColor(255, 255, 255);
+    } else if (isWrong) {
+      doc.setFillColor(225, 29, 72);
+      doc.setTextColor(255, 255, 255);
+    } else {
+      doc.setFillColor(226, 232, 240);
+      doc.setTextColor(51, 65, 85);
+    }
+    doc.roundedRect(statusX, itemY + 0.2, statusW, 4.7, 2.2, 2.2, 'F');
+    doc.text(statusText, statusX + statusW / 2, itemY + 3.4, { align: 'center' });
+
+    // Divider line under card header
+    doc.setDrawColor(241, 245, 249);
+    doc.line(innerLeft, itemY + headerRowH - 1, innerLeft + innerWidth, itemY + headerRowH - 1);
+    itemY += headerRowH + 1.0;
+
+    // B. Reading Passage Box
+    if (passageText) {
+      const pBoxH = passageLines.length * 3.3 + 6.5;
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(203, 213, 225);
+      doc.roundedRect(innerLeft, itemY, innerWidth, pBoxH, 1.2, 1.2, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(30, 41, 59);
+      doc.text('Passage:', innerLeft + 3, itemY + 3.6);
+
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(7.8);
+      doc.setTextColor(71, 85, 105);
+      doc.text(passageLines, innerLeft + 3, itemY + 7.0);
+      itemY += pBoxH + 2.0;
+    }
+
+    // C. Question Text & Code Blocks
+    measuredBlocks.forEach((block) => {
+      if (block.kind === 'code') {
+        const headerH = 4.8;
+        const lineH = 3.4;
+        const bodyH = block.codeLines.length * lineH + 2.5;
+        const totalCodeBoxH = headerH + bodyH;
+
+        doc.setFillColor(15, 23, 42);
+        doc.setDrawColor(51, 65, 85);
+        doc.roundedRect(innerLeft, itemY, innerWidth, totalCodeBoxH, 1.5, 1.5, 'FD');
+
+        doc.setFillColor(30, 41, 59);
+        doc.roundedRect(innerLeft, itemY, innerWidth, headerH, 1.5, 1.5, 'F');
+        doc.rect(innerLeft, itemY + 2, innerWidth, headerH - 2, 'F');
+        doc.setDrawColor(51, 65, 85);
+        doc.line(innerLeft, itemY + headerH, innerLeft + innerWidth, itemY + headerH);
+
+        doc.setFont('courier', 'bold');
+        doc.setFontSize(8);
+        doc.setTextColor(52, 211, 153);
+        doc.text('>_ ', innerLeft + 3, itemY + 3.4);
+
+        doc.setTextColor(203, 213, 225);
+        doc.text(block.language, innerLeft + 8.5, itemY + 3.4);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.5);
+        doc.setTextColor(148, 163, 184);
+        const lText = `(${block.rawLineCount} line${block.rawLineCount !== 1 ? 's' : ''})`;
+        doc.text(lText, innerLeft + 8.5 + doc.getTextWidth(block.language) + 2, itemY + 3.3);
+
+        let cLineY = itemY + headerH + 2.8;
+        block.codeLines.forEach((cLine, lineIdx) => {
+          doc.setFont('courier', 'normal');
+          doc.setFontSize(7.2);
+          doc.setTextColor(100, 116, 139);
+          doc.text(String(lineIdx + 1), innerLeft + 6.5, cLineY, { align: 'right' });
+
+          doc.setFont('courier', 'normal');
+          doc.setFontSize(7.8);
+          doc.setTextColor(241, 245, 249);
+          doc.text(cLine, innerLeft + 9, cLineY);
+          cLineY += lineH;
+        });
+
+        itemY += totalCodeBoxH + 2.0;
+      } else {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9);
+        doc.setTextColor(15, 23, 42);
+        block.lines.forEach((tl) => {
+          doc.text(tl, innerLeft, itemY + 3.5);
+          itemY += 4.0;
+        });
+        itemY += 1.5;
+      }
+    });
+
+    // D. Question Image (if present)
+    if (q.imageUrl) {
+      try {
+        const qImgW = 55;
+        const qImgH = 28;
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(innerLeft, itemY, qImgW, qImgH, 1.2, 1.2, 'D');
+        doc.addImage(q.imageUrl, 'PNG', innerLeft + 0.5, itemY + 0.5, qImgW - 1, qImgH - 1);
+        itemY += qImgH + 2.0;
+      } catch {
+        // Ignore invalid/unfetchable image URLs in PDF generation
+      }
+    }
+
+    // E. Options / Student Answer Breakdown
+    if (isAudioQuestion) {
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      const boxH = Math.max(10, answerBodyH - 2);
+      doc.roundedRect(innerLeft, itemY, innerWidth, boxH, 1.2, 1.2, 'FD');
+      let ay = itemY + 4;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      if (audioTextLines.length > 0) {
+        doc.setTextColor(15, 23, 42);
+        doc.text(audioTextLines, innerLeft + 3, ay);
+        ay += audioTextLines.length * 3.5 + 2;
+      } else if (ans?.audioAnswer) {
+        doc.setTextColor(6, 95, 70);
+        doc.text(`Voice Recording Submitted (${ans.audioDurationSeconds ? `${ans.audioDurationSeconds}s` : 'Audio recorded'})`, innerLeft + 3, ay);
+        ay += 5;
+      } else {
+        doc.setTextColor(100, 116, 139);
+        doc.text('No response submitted by candidate.', innerLeft + 3, ay);
+        ay += 5;
+      }
+      if (audioTranscriptLines.length > 0) {
+        doc.setTextColor(88, 28, 135);
+        doc.text(audioTranscriptLines, innerLeft + 3, ay);
+        ay += audioTranscriptLines.length * 3.5 + 2;
+      }
+      if (audioFeedbackLines.length > 0) {
+        doc.setTextColor(51, 65, 85);
+        doc.text(audioFeedbackLines, innerLeft + 3, ay);
+      }
+    } else {
+      // Explicit Choice Summary Strip (Chosen Option vs Correct Option)
+      const chosenTag = selectedIdx !== null
+        ? `Option ${getOptionTag(q.type, selectedIdx, optList[selectedIdx])}`
+        : 'Skipped (None)';
+      const correctTag = `Option ${getOptionTag(q.type, correctIdx, optList[correctIdx])}`;
+
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.roundedRect(innerLeft, itemY, innerWidth, 4.6, 1, 1, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.2);
+      doc.setTextColor(isCorrect ? 4 : isWrong ? 190 : 71, isCorrect ? 120 : isWrong ? 18 : 85, isCorrect ? 87 : isWrong ? 60 : 105);
+      doc.text(`Student Selected: ${chosenTag}`, innerLeft + 3, itemY + 3.2);
+
+      doc.setTextColor(0, 128, 55);
+      doc.text(`Correct Answer: ${correctTag}`, innerLeft + innerWidth - 3, itemY + 3.2, { align: 'right' });
+
+      itemY += summaryStripH;
+
+      // 2-Column Option Cards
+      const colXs = [innerLeft, innerLeft + colW + colGap];
+
+      const renderBreakdownOption = (optIdx: number, oX: number, oY: number, oH: number) => {
+        const isRightAnswer = correctIdx === optIdx;
+        const isCandidateChoice = selectedIdx === optIdx;
+        const labelLetter = getOptionTag(q.type, optIdx, optList[optIdx]);
+        const rawOpt = optList[optIdx] ?? '';
+        const fallbackOpt = q.type === 'true-false' ? (optIdx === 0 ? 'True' : 'False') : `Option ${labelLetter}`;
+        const dispOpt = rawOpt.trim() || fallbackOpt;
+
+        if (isRightAnswer && isCandidateChoice) {
+          doc.setFillColor(236, 253, 245); // emerald-50
+          doc.setDrawColor(16, 185, 129);  // emerald-500
+        } else if (isRightAnswer) {
+          doc.setFillColor(240, 253, 244); // emerald-50/60
+          doc.setDrawColor(52, 211, 153);  // emerald-400
+        } else if (isCandidateChoice) {
+          doc.setFillColor(255, 241, 242); // rose-50
+          doc.setDrawColor(244, 63, 94);   // rose-500
+        } else {
+          doc.setFillColor(248, 250, 252); // slate-50
+          doc.setDrawColor(226, 232, 240); // slate-200
+        }
+        doc.roundedRect(oX, oY, colW, oH, 1.2, 1.2, 'FD');
+
+        // Circular Option Badge (A/B/C/D)
+        if (isRightAnswer) {
+          doc.setFillColor(5, 150, 105);
+          doc.setTextColor(255, 255, 255);
+        } else if (isCandidateChoice) {
+          doc.setFillColor(225, 29, 72);
+          doc.setTextColor(255, 255, 255);
+        } else {
+          doc.setFillColor(226, 232, 240);
+          doc.setTextColor(71, 85, 105);
+        }
+        doc.circle(oX + 4.3, oY + 3.7, 2.2, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.8);
+        doc.text(labelLetter, oX + 4.3, oY + 4.5, { align: 'center' });
+
+        // Option Text
+        doc.setFont('helvetica', isRightAnswer || isCandidateChoice ? 'bold' : 'normal');
+        doc.setFontSize(8);
+        if (isRightAnswer) {
+          doc.setTextColor(6, 78, 59);
+        } else if (isCandidateChoice) {
+          doc.setTextColor(136, 19, 55);
+        } else {
+          doc.setTextColor(51, 65, 85);
+        }
+        const optLines = doc.splitTextToSize(dispOpt, colW - 10.5);
+        doc.text(optLines, oX + 8.0, oY + 4.0);
+
+        if (q.type === 'mcq-image' && q.optionImages?.[optIdx]) {
+          try {
+            doc.addImage(q.optionImages[optIdx], 'PNG', oX + 8.0, oY + oH - 21, 20, 14);
+          } catch {
+            // Ignore image decode issues
+          }
+        }
+
+        // Bottom Status Tag
+        if (isRightAnswer && isCandidateChoice) {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(6.6);
+          doc.setTextColor(4, 120, 87);
+          doc.text('Correct Answer  •  Candidate Selected', oX + 8.0, oY + oH - 1.7);
+        } else if (isRightAnswer) {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(6.6);
+          doc.setTextColor(4, 120, 87);
+          doc.text('Correct Answer', oX + 8.0, oY + oH - 1.7);
+        } else if (isCandidateChoice) {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(6.6);
+          doc.setTextColor(190, 18, 60);
+          doc.text('Candidate Selected (Wrong)', oX + 8.0, oY + oH - 1.7);
+        }
+      };
+
+      if (optList.length > 0) {
+        renderBreakdownOption(0, colXs[0], itemY, row0H);
+        if (optList.length > 1) {
+          renderBreakdownOption(1, colXs[1], itemY, row0H);
+        }
+        itemY += row0H + 2.0;
+      }
+
+      if (optList.length > 2) {
+        renderBreakdownOption(2, colXs[0], itemY, row1H);
+        if (optList.length > 3) {
+          renderBreakdownOption(3, colXs[1], itemY, row1H);
+        }
+        itemY += row1H + 2.0;
+      }
+    }
+
+    currentY = cardTop + totalCardHeight + 3.5;
+  });
+
+  // Stamp Page Numbers (Page X of Y)
+  const totalPages = doc.getNumberOfPages();
+  for (let i = 1; i <= totalPages; i++) {
+    doc.setPage(i);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Page ${i} of ${totalPages}`, pageWidth - rightMargin, pageHeight - 6, { align: 'right' });
+  }
+
+  return doc;
+}
+
+/**
+ * Export a single student's Question-Wise Breakdown report as a PDF.
+ */
+export async function exportStudentBreakdownPdf(
+  exam: Exam,
+  candidate: Candidate,
+  result?: ExamResult,
+  attempt?: ExamAttempt
+): Promise<void> {
+  const logoDataUrl = await getLogoDataUrl();
+  const doc = buildStudentBreakdownPdfDoc(exam, candidate, result, attempt, logoDataUrl);
+  const usnPart = sanitizeFilenamePart(candidate.usn, 'NO_USN');
+  const namePart = sanitizeFilenamePart(candidate.name, 'Student');
+  const codePart = sanitizeFilenamePart(exam.code, 'EXAM');
+  doc.save(`${codePart}_${usnPart}_${namePart}_Report.pdf`);
+}
+
+/**
+ * Export every student's individual Question-Wise Breakdown PDF bundled into a single ZIP file.
+ */
+export async function exportAllStudentsBreakdownZip(
+  exam: Exam,
+  candidates: Candidate[],
+  results: ExamResult[],
+  attempts: ExamAttempt[],
+  onProgress?: (completed: number, total: number) => void
+): Promise<{ count: number; filename: string }> {
+  if (!candidates || candidates.length === 0) {
+    throw new Error('No candidates available to export');
+  }
+
+  const logoDataUrl = await getLogoDataUrl();
+  const zip = new JSZip();
+  const usedFilenames = new Set<string>();
+
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    const result = results.find(r => r.candidateId === candidate.id);
+    const attempt = result
+      ? attempts.find(a => a.id === result.attemptId)
+      : attempts.find(a => a.candidateId === candidate.id);
+
+    const doc = buildStudentBreakdownPdfDoc(exam, candidate, result, attempt, logoDataUrl);
+    const pdfBytes = doc.output('arraybuffer');
+
+    const usnPart = sanitizeFilenamePart(candidate.usn, `ID_${i + 1}`);
+    const namePart = sanitizeFilenamePart(candidate.name, `Student_${i + 1}`);
+    let pdfFilename = `${String(i + 1).padStart(2, '0')}_${usnPart}_${namePart}.pdf`;
+    let suffix = 2;
+    while (usedFilenames.has(pdfFilename)) {
+      pdfFilename = `${String(i + 1).padStart(2, '0')}_${usnPart}_${namePart}_${suffix}.pdf`;
+      suffix++;
+    }
+    usedFilenames.add(pdfFilename);
+
+    zip.file(pdfFilename, pdfBytes);
+    onProgress?.(i + 1, candidates.length);
+
+    if ((i + 1) % 10 === 0) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+  }
+
+  const zipBlob = await zip.generateAsync({
+    type: 'blob',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 },
+  });
+
+  const cleanExamName = sanitizeFilenamePart(exam.name, 'Exam');
+  const cleanCode = sanitizeFilenamePart(exam.code, 'CODE');
+  const zipFilename = `${cleanExamName}_${cleanCode}_All_Students_PDF_Reports.zip`;
+
+  const url = window.URL.createObjectURL(zipBlob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = zipFilename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.URL.revokeObjectURL(url);
+
+  return { count: candidates.length, filename: zipFilename };
 }

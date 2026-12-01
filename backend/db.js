@@ -73,6 +73,12 @@ const pool = mysql.createPool({
   dateStrings: true
 });
 
+// Configure larger sort buffer and max allowed packet for base64 audio answers
+pool.on('connection', (connection) => {
+  connection.query('SET SESSION sort_buffer_size = 33554432', () => {});
+  connection.query('SET SESSION max_allowed_packet = 67108864', () => {});
+});
+
 // ============================================================
 // TEST DATABASE CONNECTION
 // ============================================================
@@ -90,6 +96,13 @@ export async function testConnection() {
         USER() AS mysql_user,
         VERSION() AS mysql_version
     `);
+
+    // Ensure database-level sort buffer is large enough for base64 audio answers
+    try {
+      await connection.query('SET GLOBAL sort_buffer_size = 33554432');
+    } catch (e) {
+      // Ignore if user lacks SUPER / SYSTEM_VARIABLES_ADMIN privileges
+    }
 
     console.log('========================================');
     console.log('✓ DATABASE CONNECTION SUCCESSFUL');

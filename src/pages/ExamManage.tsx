@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { getAdminSession, getExam, getExams, getExamByCode, addQuestion, updateQuestion, deleteQuestion, getCandidates, getResults, getAttempts, autoSubmitExpiredAttempts, exportResultsCSV } from '@/lib/store';
-import { Exam, ExamResult, Candidate, ExamAttempt } from '@/lib/types';
+import { getAdminSession, getExam, getExams, getExamByCode, addQuestion, updateQuestion, deleteQuestion, getCandidates, getResults, getAttempts, autoSubmitExpiredAttempts, exportResultsCSV, gradeAttemptWithAI, overrideAttemptScore } from '@/lib/store';
+import { Exam, ExamResult, Candidate, ExamAttempt, QuestionType } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -9,12 +9,14 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
-import { ArrowLeft, Plus, Trash2, Download, Copy, Edit, Settings, Upload, FileText, Eye, CheckCircle2, XCircle, MinusCircle, HelpCircle, Sparkles, LayoutGrid, Table as TableIcon, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, BarChart3, FileQuestion, RefreshCw, Activity, Search, X } from 'lucide-react';
+import { ArrowLeft, Plus, Trash2, Download, Copy, Edit, Settings, Upload, FileText, Eye, CheckCircle2, XCircle, MinusCircle, HelpCircle, Sparkles, LayoutGrid, Table as TableIcon, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, BarChart3, FileQuestion, RefreshCw, Activity, Search, X, Mic, Headphones, Volume2, Bot, Archive } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { ImageUploadInput } from '@/components/ImageUploadInput';
+import { AudioUploadInput } from '@/components/AudioUploadInput';
+import { QuestionAudioPlayer } from '@/components/QuestionAudioPlayer';
 import { exportExamResultsToExcel, previewQuestionsFromExcel, downloadQuestionsTemplate, downloadExamQuestionPaper } from '@/lib/excelUtils';
-import { exportExamDetailedPdfReport, ComparisonExamData, exportQuestionPaperPdf } from '@/lib/pdfUtils';
+import { exportExamDetailedPdfReport, ComparisonExamData, exportQuestionPaperPdf, exportStudentBreakdownPdf, exportAllStudentsBreakdownZip } from '@/lib/pdfUtils';
 import { formatExamScheduleDateTime, parseExamScheduleDate } from '@/lib/dateUtils';
 import Header from '@/components/Header';
 import { ExamResults3DAnalytics } from '@/components/ExamResults3DAnalytics';
@@ -28,9 +30,14 @@ const ExamManage = () => {
   const [exam, setExam] = useState<Exam | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('questions');
-  const [questionType, setQuestionType] = useState<'mcq' | 'mcq-image' | 'true-false' | 'reading-comprehension'>('mcq');
+  const [questionType, setQuestionType] = useState<QuestionType>('mcq');
   const [questionText, setQuestionText] = useState('');
   const [questionImage, setQuestionImage] = useState('');
+  const [questionAudio, setQuestionAudio] = useState('');
+  const [modelAnswer, setModelAnswer] = useState('');
+  const [maxDuration, setMaxDuration] = useState(60);
+  const [isGradingAI, setIsGradingAI] = useState(false);
+  const [overrideScores, setOverrideScores] = useState<Record<string, { score: string; feedback: string }>>({});
   const [options, setOptions] = useState(['', '', '', '']);
   const [optionImages, setOptionImages] = useState(['', '', '', '']);
   const [correctAnswer, setCorrectAnswer] = useState(0);
@@ -47,6 +54,7 @@ const ExamManage = () => {
   const [isEditing, setIsEditing] = useState(false);
   const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
+  const [isExportingZip, setIsExportingZip] = useState(false);
   const [showImportPreview, setShowImportPreview] = useState(false);
   const [previewQuestions, setPreviewQuestions] = useState<any[]>([]);
   const [previewInvalidRows, setPreviewInvalidRows] = useState<{ rowNumber: number; reason: string }[]>([]);
@@ -233,6 +241,9 @@ const ExamManage = () => {
   const resetForm = () => {
     setQuestionText('');
     setQuestionImage('');
+    setQuestionAudio('');
+    setModelAnswer('');
+    setMaxDuration(60);
     setOptions(['', '', '', '']);
     setOptionImages(['', '', '', '']);
     setCorrectAnswer(0);
@@ -464,13 +475,28 @@ const ExamManage = () => {
 
   const handleAddQuestion = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!id || !questionText.trim()) { toast.error('Enter question text'); return; }
+    const isAudioType = ['text-audio', 'audio-text', 'audio-audio'].includes(questionType);
 
-    // Validate options based on question type
-    if (questionType === 'true-false') {
-      if (!options[0]?.trim() || !options[1]?.trim()) { toast.error('Fill all True/False options'); return; }
+    if (!id) return;
+
+    if (isAudioType) {
+      if ((questionType === 'audio-text' || questionType === 'audio-audio') && !questionAudio) {
+        toast.error('Please upload or record the question audio prompt');
+        return;
+      }
+      if (questionType === 'text-audio' && !questionText.trim()) {
+        toast.error('Enter question text prompt');
+        return;
+      }
     } else {
-      if (options.some(o => !o.trim())) { toast.error('Fill all options'); return; }
+      if (!questionText.trim()) { toast.error('Enter question text'); return; }
+
+      // Validate options based on question type
+      if (questionType === 'true-false') {
+        if (!options[0]?.trim() || !options[1]?.trim()) { toast.error('Fill all True/False options'); return; }
+      } else {
+        if (options.some(o => !o.trim())) { toast.error('Fill all options'); return; }
+      }
     }
 
     if (questionType === 'reading-comprehension' && !passage.trim() && !linkToPreviousPassage) { toast.error('Enter passage or link to previous passage'); return; }
@@ -486,17 +512,39 @@ const ExamManage = () => {
     const passageText = questionType === 'reading-comprehension' ? passage.trim() : undefined;
     const groupId = questionType === 'reading-comprehension' && linkToPreviousPassage ? passageGroupId : undefined;
     const questionNegativeMarksValue = useQuestionNegativeMarks ? Number(questionNegativeMarks) : null;
-    const trimmedOptions = questionType === 'true-false'
+    const trimmedOptions = isAudioType
+      ? []
+      : questionType === 'true-false'
       ? options.slice(0, 2).map(o => o.trim())
       : options.map(o => o.trim());
 
     try {
       if (isEditing && editingQuestionId) {
-        await updateQuestion(id, editingQuestionId, questionType, questionText.trim(), trimmedOptions, correctAnswer, questionImage || undefined, optionImages.some(img => img.trim()) ? optionImages : undefined, questionMarks, questionNegativeMarksValue, questionSection || undefined, passageText, groupId);
+        await updateQuestion(
+          id, editingQuestionId, questionType, questionText.trim(), trimmedOptions,
+          isAudioType ? 0 : correctAnswer,
+          questionImage || undefined,
+          optionImages.some(img => img.trim()) ? optionImages : undefined,
+          questionMarks, questionNegativeMarksValue, questionSection || undefined,
+          passageText, groupId,
+          questionAudio || undefined,
+          modelAnswer.trim() || undefined,
+          maxDuration
+        );
         toast.success('Question updated');
         handleCancelEdit();
       } else {
-        await addQuestion(id, questionType, questionText.trim(), trimmedOptions, correctAnswer, questionImage || undefined, optionImages.some(img => img.trim()) ? optionImages : undefined, questionMarks, questionNegativeMarksValue, questionSection || undefined, passageText, groupId);
+        await addQuestion(
+          id, questionType, questionText.trim(), trimmedOptions,
+          isAudioType ? 0 : correctAnswer,
+          questionImage || undefined,
+          optionImages.some(img => img.trim()) ? optionImages : undefined,
+          questionMarks, questionNegativeMarksValue, questionSection || undefined,
+          passageText, groupId,
+          questionAudio || undefined,
+          modelAnswer.trim() || undefined,
+          maxDuration
+        );
         toast.success('Question added');
         resetForm();
       }
@@ -555,6 +603,9 @@ const ExamManage = () => {
     setQuestionType(question.type as any);
     setQuestionText(question.text);
     setQuestionImage(question.imageUrl || '');
+    setQuestionAudio(question.audioUrl || '');
+    setModelAnswer(question.modelAnswer || '');
+    setMaxDuration(Number(question.maxDuration) || 60);
     setOptions(normalizedOptions);
     setOptionImages(normalizedOptionImages);
     setCorrectAnswer(Number(question.correctAnswer) || 0);
@@ -659,6 +710,39 @@ const ExamManage = () => {
     } catch (err) {
       console.error('PDF Export Error:', err);
       toast.error('Failed to generate PDF report: ' + ((err as Error).message || 'Unknown error'), { id: toastId });
+    }
+  };
+
+  const handleExportAllStudentsZip = async (onlyFiltered: boolean = false) => {
+    if (!id || !exam || isExportingZip) return;
+    const candidatesToExport = onlyFiltered ? getFilteredCandidates() : candidates;
+
+    if (candidatesToExport.length === 0) {
+      toast.error('No candidates found to export');
+      return;
+    }
+
+    setIsExportingZip(true);
+    const toastId = toast.loading(`Generating ${candidatesToExport.length} individual student PDF report${candidatesToExport.length === 1 ? '' : 's'}...`);
+    try {
+      const { count } = await exportAllStudentsBreakdownZip(
+        exam,
+        candidatesToExport,
+        results,
+        getAttemptsList(),
+        (completed, total) => {
+          if (completed % 5 === 0 || completed === total) {
+            toast.loading(`Generating student PDFs (${completed}/${total})...`, { id: toastId });
+          }
+        }
+      );
+      toast.success(`Downloaded ZIP with ${count} individual student PDF report${count === 1 ? '' : 's'}!`, { id: toastId });
+      setShowPdfExportDialog(false);
+    } catch (err) {
+      console.error('ZIP PDF Export Error:', err);
+      toast.error('Failed to generate student PDFs ZIP: ' + ((err as Error).message || 'Unknown error'), { id: toastId });
+    } finally {
+      setIsExportingZip(false);
     }
   };
 
@@ -908,6 +992,16 @@ const ExamManage = () => {
                 >
                   <FileText className="h-4 w-4" /> Export PDF Report
                 </Button>
+                <Button
+                  size="sm"
+                  onClick={() => handleExportAllStudentsZip(false)}
+                  disabled={candidates.length === 0 || isExportingZip}
+                  className="bg-[#008037] text-white hover:bg-black shadow-sm font-bold flex items-center gap-1.5"
+                  title="Download every student's individual Question-Wise Breakdown PDF inside a ZIP file"
+                >
+                  <Archive className="h-4 w-4" />
+                  <span>{isExportingZip ? 'Creating ZIP...' : 'All Students PDF (ZIP)'}</span>
+                </Button>
               </div>
             )}
 
@@ -1039,12 +1133,15 @@ const ExamManage = () => {
                           <option value="mcq-image">MCQ with Images</option>
                           <option value="true-false">True/False</option>
                           <option value="reading-comprehension">Reading Comprehension</option>
+                          <option value="text-audio">🎙️ Text → Audio (Spoken Response)</option>
+                          <option value="audio-text">🎧 Audio → Text (Written Response)</option>
+                          <option value="audio-audio">🔊 Audio → Audio (Spoken Response)</option>
                         </select>
                       </div>
                       <div className="grid gap-4 sm:grid-cols-2">
                         <div className="space-y-2">
                           <Label>Section (Optional)</Label>
-                          <Input placeholder="e.g., Python, Java, Reading Comprehension" value={questionSection} onChange={e => setQuestionSection(e.target.value)} />
+                          <Input placeholder="e.g., Python, Java, English Speaking" value={questionSection} onChange={e => setQuestionSection(e.target.value)} />
                         </div>
                         <div className="space-y-2">
                           <Label>Marks</Label>
@@ -1086,20 +1183,97 @@ const ExamManage = () => {
                           </p>
                         )}
                       </div>
+
+                      {/* Audio Prompt Upload for Audio -> Text and Audio -> Audio */}
+                      {(questionType === 'audio-text' || questionType === 'audio-audio') && (
+                        <div className="p-3.5 rounded-lg border border-primary/30 bg-primary/5 space-y-2">
+                          <AudioUploadInput
+                            label="Question Audio Prompt (Required)"
+                            value={questionAudio}
+                            onChange={setQuestionAudio}
+                            required
+                          />
+                          <p className="text-[11px] text-muted-foreground">
+                            Candidates will listen to this audio prompt during their exam.
+                          </p>
+                        </div>
+                      )}
+
                       <div className="space-y-2">
-                        <Label>{questionType === 'reading-comprehension' ? 'Question (about the passage)' : 'Question Text / Program Code'}</Label>
+                        <Label>
+                          {questionType === 'reading-comprehension'
+                            ? 'Question (about the passage)'
+                            : questionType === 'audio-text' || questionType === 'audio-audio'
+                            ? 'Question Instructions / Supporting Text (Optional)'
+                            : 'Question Text / Spoken Prompt'}
+                        </Label>
                         <Textarea
-                          placeholder={questionType === 'reading-comprehension' ? "e.g., Which of the following..." : "Enter question text or paste program code (line breaks, spaces, and indentation will be preserved)..."}
+                          placeholder={
+                            questionType === 'reading-comprehension'
+                              ? "e.g., Which of the following..."
+                              : questionType === 'audio-text' || questionType === 'audio-audio'
+                              ? "e.g., Listen to the recording above and answer the following question..."
+                              : "Enter question prompt (e.g., Introduce yourself in English and describe your future career goals)..."
+                          }
                           value={questionText}
                           onChange={e => setQuestionText(e.target.value)}
                           rows={4}
                           className="font-mono text-sm leading-relaxed"
-                          required
+                          required={!['audio-audio', 'audio-text'].includes(questionType)}
                         />
                         <p className="text-[11px] text-muted-foreground">
                           💡 Line breaks and code indentation (spaces/tabs) will be preserved with exact alignment.
                         </p>
                       </div>
+
+                      {/* Max voice recording duration for candidate voice response */}
+                      {(questionType === 'text-audio' || questionType === 'audio-audio') && (
+                        <div className="space-y-2">
+                          <Label className="flex items-center gap-1.5 font-medium">
+                            <Mic className="h-4 w-4 text-rose-500" />
+                            Max Candidate Voice Recording Duration
+                          </Label>
+                          <select
+                            value={maxDuration}
+                            onChange={(e) => setMaxDuration(Number(e.target.value) || 60)}
+                            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+                          >
+                            <option value={30}>30 Seconds</option>
+                            <option value={45}>45 Seconds</option>
+                            <option value={60}>60 Seconds (1 Minute - Default)</option>
+                            <option value={90}>90 Seconds (1.5 Minutes)</option>
+                            <option value={120}>120 Seconds (2 Minutes)</option>
+                            <option value={180}>180 Seconds (3 Minutes)</option>
+                            <option value={300}>300 Seconds (5 Minutes)</option>
+                          </select>
+                          <p className="text-[11px] text-muted-foreground">
+                            Candidate voice recording will automatically stop when this countdown timer expires.
+                          </p>
+                        </div>
+                      )}
+
+                      {/* AI Grading Rubric / Model Answer for Audio questions */}
+                      {['text-audio', 'audio-text', 'audio-audio'].includes(questionType) && (
+                        <div className="space-y-2 p-3.5 rounded-lg border border-purple-500/30 bg-purple-50/40 dark:bg-purple-950/20">
+                          <div className="flex items-center gap-1.5">
+                            <Sparkles className="h-4 w-4 text-purple-600 dark:text-purple-400" />
+                            <Label className="font-semibold text-purple-900 dark:text-purple-200">
+                              Model Answer / Grading Rubric (for AI Evaluation)
+                            </Label>
+                          </div>
+                          <Textarea
+                            placeholder="Enter expected keywords, key talking points, grammar/fluency criteria, or model response. Gemini AI will evaluate student spoken/written responses against this rubric..."
+                            value={modelAnswer}
+                            onChange={(e) => setModelAnswer(e.target.value)}
+                            rows={4}
+                            className="text-sm bg-background"
+                          />
+                          <p className="text-[11px] text-muted-foreground">
+                            🤖 AI automatically transcribes speech and awards scores (up to {questionMarks} mark{questionMarks !== 1 ? 's' : ''}) with comprehensive feedback.
+                          </p>
+                        </div>
+                      )}
+
                       {questionType === 'reading-comprehension' && (
                         <div className="space-y-3 border border-border rounded p-3">
                           <div className="flex items-center gap-2">
@@ -1543,14 +1717,52 @@ const ExamManage = () => {
                                         <FormattedQuestionText text={q.text} qNumber={qNum} />
                                         <div className="flex items-center gap-2 flex-wrap pt-1">
                                           <Badge variant="outline" className="text-xs">
-                                            {q.type === 'mcq' ? 'MCQ' : q.type === 'mcq-image' ? 'MCQ + Image' : q.type === 'true-false' ? 'True/False' : 'Reading Comprehension'}
+                                            {q.type === 'mcq'
+                                              ? 'MCQ'
+                                              : q.type === 'mcq-image'
+                                              ? 'MCQ + Image'
+                                              : q.type === 'true-false'
+                                              ? 'True/False'
+                                              : q.type === 'text-audio'
+                                              ? '🎙️ Text → Audio'
+                                              : q.type === 'audio-text'
+                                              ? '🎧 Audio → Text'
+                                              : q.type === 'audio-audio'
+                                              ? '🔊 Audio → Audio'
+                                              : 'Reading Comprehension'}
                                           </Badge>
                                           <Badge variant="secondary" className="text-xs">{q.marks} mark{q.marks !== 1 ? 's' : ''}</Badge>
                                           <Badge variant="secondary" className="text-xs">-{q.negativeMarks ?? exam.settings?.negativeMarks ?? 0} neg</Badge>
+                                          {(q.type === 'text-audio' || q.type === 'audio-audio') && (
+                                            <Badge variant="outline" className="text-xs text-rose-700 bg-rose-50 border-rose-200">
+                                              Max: {q.maxDuration || 60}s
+                                            </Badge>
+                                          )}
                                         </div>
                                       </div>
                                       {q.imageUrl && <img src={q.imageUrl} alt="Question" className="mt-2 h-32 w-auto rounded border" />}
-                                      {q.type !== 'reading-comprehension' && (
+                                      
+                                      {/* Question Audio Prompt Player */}
+                                      {q.audioUrl && (
+                                        <div className="mt-2.5 p-2 rounded-lg bg-primary/5 border border-primary/20 max-w-md">
+                                          <div className="text-[11px] font-semibold text-primary mb-1 flex items-center gap-1">
+                                            <Volume2 className="h-3.5 w-3.5" /> Question Audio Prompt:
+                                          </div>
+                                          <audio controls src={q.audioUrl} className="w-full h-8" />
+                                        </div>
+                                      )}
+
+                                      {/* AI Rubric / Expected Answer */}
+                                      {q.modelAnswer && (
+                                        <div className="mt-2.5 p-2.5 rounded-lg border border-purple-200 bg-purple-50/50 dark:bg-purple-950/20 text-xs text-purple-900 dark:text-purple-300">
+                                          <span className="font-semibold flex items-center gap-1 mb-1">
+                                            <Sparkles className="h-3.5 w-3.5 text-purple-600" /> AI Grading Rubric / Expected Answer:
+                                          </span>
+                                          <p className="whitespace-pre-wrap">{q.modelAnswer}</p>
+                                        </div>
+                                      )}
+
+                                      {!['reading-comprehension', 'text-audio', 'audio-text', 'audio-audio'].includes(q.type) && (
                                         <div className="mt-2 grid gap-2 sm:grid-cols-2">
                                           {q.options.map((opt, j) => (
                                             <div key={j} className={`text-sm p-2 rounded border ${j === q.correctAnswer ? 'font-semibold text-success border-success/40 bg-success/5' : 'text-muted-foreground border-border/50'}`}>
@@ -2760,6 +2972,15 @@ const ExamManage = () => {
                   Cancel
                 </Button>
                 <Button
+                  variant="outline"
+                  onClick={() => handleExportAllStudentsZip(!pdfExportAll)}
+                  disabled={isExportingZip || (pdfExportAll ? candidates.length === 0 : getFilteredCandidates().length === 0)}
+                  className="border-[#008037] text-[#008037] hover:bg-emerald-50 font-bold text-xs gap-1.5 px-4 h-9"
+                  title="Download individual Question-Wise Breakdown PDFs for each student in a ZIP archive"
+                >
+                  <Archive className="h-4 w-4" /> {isExportingZip ? 'Creating ZIP...' : 'All Students PDF (ZIP)'}
+                </Button>
+                <Button
                   onClick={() => handleExportPdf(pdfIncludeResults === 'withResults', !pdfExportAll)}
                   className="bg-[#008037] hover:bg-black text-white font-bold text-xs shadow-sm gap-1.5 px-5 h-9"
                 >
@@ -2840,9 +3061,46 @@ const ExamManage = () => {
                       size="sm"
                     />
                     {selectedCandidateForQAnalysis.attempt && (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-100 text-amber-900 font-medium ml-auto">
-                        Tab Switches: {selectedCandidateForQAnalysis.attempt.tabSwitches}
-                      </span>
+                      <div className="flex items-center gap-2 ml-auto">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-100 text-amber-900 font-medium">
+                          Tab Switches: {selectedCandidateForQAnalysis.attempt.tabSwitches}
+                        </span>
+                        <Button
+                          size="sm"
+                          disabled={isGradingAI}
+                          onClick={async () => {
+                            if (!selectedCandidateForQAnalysis?.attempt?.id) return;
+                            setIsGradingAI(true);
+                            const toastId = toast.loading('Running Gemini AI grading on audio responses...');
+                            try {
+                              const res = await gradeAttemptWithAI(selectedCandidateForQAnalysis.attempt.id);
+                              if (res.success) {
+                                toast.success('AI grading completed successfully!', { id: toastId });
+                                await refresh(true);
+                                const updatedAttempts = await getAttempts(id || '');
+                                const updatedAttempt = updatedAttempts.find(a => a.id === selectedCandidateForQAnalysis.attempt?.id);
+                                const updatedResults = await getResults(id || '');
+                                const updatedResult = updatedResults.find(r => r.attemptId === selectedCandidateForQAnalysis.attempt?.id);
+                                setSelectedCandidateForQAnalysis(prev => prev ? {
+                                  ...prev,
+                                  attempt: updatedAttempt || prev.attempt,
+                                  result: updatedResult || prev.result
+                                } : null);
+                              } else {
+                                toast.error('AI grading failed: ' + (res.error || 'Server error'), { id: toastId });
+                              }
+                            } catch (e: any) {
+                              toast.error('AI grading failed: ' + e.message, { id: toastId });
+                            } finally {
+                              setIsGradingAI(false);
+                            }
+                          }}
+                          className="bg-purple-600 hover:bg-purple-700 text-white font-semibold text-xs h-7 px-3 gap-1.5 shadow-xs"
+                        >
+                          <Bot className="h-3.5 w-3.5" />
+                          {isGradingAI ? 'Grading with AI...' : 'Grade with AI'}
+                        </Button>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -2852,14 +3110,21 @@ const ExamManage = () => {
                   {exam?.questions && exam.questions.length > 0 ? (
                     exam.questions.map((q, idx) => {
                       const ans = selectedCandidateForQAnalysis.attempt?.answers.find(a => a.questionId === q.id);
-                      const isAnswered = ans !== undefined && ans.selectedAnswer !== null && ans.selectedAnswer !== undefined;
-                      const isCorrect = isAnswered && ans.selectedAnswer === q.correctAnswer;
-                      const isWrong = isAnswered && ans.selectedAnswer !== q.correctAnswer;
-                      const earnedMarks = isCorrect
-                        ? (q.marks || 1)
-                        : isWrong
-                        ? -(q.negativeMarks ?? exam.settings?.negativeMarks ?? 0)
-                        : 0;
+                      const isAudioQuestion = ['text-audio', 'audio-text', 'audio-audio'].includes(q.type);
+                      const hasCandidateAnswer = isAudioQuestion
+                        ? Boolean(ans?.audioAnswer || ans?.textAnswer || ans?.evaluation)
+                        : (ans !== undefined && ans.selectedAnswer !== null && ans.selectedAnswer !== undefined);
+
+                      const evalScore = ans?.evaluation?.score !== undefined ? Number(ans.evaluation.score) : null;
+                      const isCorrect = isAudioQuestion
+                        ? (evalScore !== null && evalScore >= (q.marks || 1) * 0.5)
+                        : (hasCandidateAnswer && ans?.selectedAnswer === q.correctAnswer);
+                      const isWrong = isAudioQuestion
+                        ? (evalScore !== null && evalScore < (q.marks || 1) * 0.5)
+                        : (hasCandidateAnswer && ans?.selectedAnswer !== q.correctAnswer);
+                      const earnedMarks = isAudioQuestion
+                        ? (evalScore !== null ? evalScore : 0)
+                        : (isCorrect ? (q.marks || 1) : isWrong ? -(q.negativeMarks ?? exam.settings?.negativeMarks ?? 0) : 0);
 
                       return (
                         <div
@@ -2878,6 +3143,21 @@ const ExamManage = () => {
                               <span className="font-bold text-sm text-gray-900">
                                 Question {idx + 1}
                               </span>
+                              <Badge variant="outline" className="text-xs">
+                                {q.type === 'mcq'
+                                  ? 'MCQ'
+                                  : q.type === 'mcq-image'
+                                  ? 'MCQ + Image'
+                                  : q.type === 'true-false'
+                                  ? 'True/False'
+                                  : q.type === 'text-audio'
+                                  ? '🎙️ Text → Audio'
+                                  : q.type === 'audio-text'
+                                  ? '🎧 Audio → Text'
+                                  : q.type === 'audio-audio'
+                                  ? '🔊 Audio → Audio'
+                                  : 'Reading Comprehension'}
+                              </Badge>
                               {q.section && (
                                 <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
                                   {q.section}
@@ -2918,6 +3198,16 @@ const ExamManage = () => {
                             <FormattedQuestionText text={q.text} />
                           </div>
 
+                          {/* Question Audio Prompt if present */}
+                          {q.audioUrl && (
+                            <div className="mb-3 p-2.5 bg-primary/5 rounded-lg border border-primary/20 max-w-md">
+                              <span className="text-[11px] font-semibold text-primary block mb-1">
+                                Question Audio Prompt:
+                              </span>
+                              <audio controls src={q.audioUrl} className="w-full h-8" />
+                            </div>
+                          )}
+
                           {/* Question Image if present */}
                           {q.imageUrl && (
                             <div className="mb-3">
@@ -2929,62 +3219,203 @@ const ExamManage = () => {
                             </div>
                           )}
 
-                          {/* Options */}
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                            {q.options.map((opt, oIdx) => {
-                              const isCandidateChoice = ans?.selectedAnswer === oIdx;
-                              const isRightAnswer = q.correctAnswer === oIdx;
-
-                              let optBorder = 'border-gray-200 bg-gray-50/50 text-gray-700';
-                              if (isRightAnswer && isCandidateChoice) {
-                                optBorder = 'border-emerald-500 bg-emerald-50 text-emerald-950 font-semibold ring-1 ring-emerald-400';
-                              } else if (isRightAnswer) {
-                                optBorder = 'border-emerald-400 bg-emerald-50/60 text-emerald-900 font-semibold border-dashed';
-                              } else if (isCandidateChoice) {
-                                optBorder = 'border-rose-400 bg-rose-50 text-rose-950 font-semibold ring-1 ring-rose-400';
-                              }
-
-                              return (
-                                <div
-                                  key={oIdx}
-                                  className={`p-2.5 rounded-lg border text-xs flex items-start gap-2 ${optBorder}`}
-                                >
-                                  <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 mt-0.5 ${
-                                    isRightAnswer
-                                      ? 'bg-emerald-600 text-white'
-                                      : isCandidateChoice
-                                      ? 'bg-rose-500 text-white'
-                                      : 'bg-gray-200 text-gray-700'
-                                  }`}>
-                                    {String.fromCharCode(65 + oIdx)}
-                                  </span>
-
-                                  <div className="flex-1 min-w-0">
-                                    <FormattedOptionText text={opt} />
-                                    {q.optionImages && q.optionImages[oIdx] && (
-                                      <img
-                                        src={q.optionImages[oIdx]}
-                                        alt={`Option ${String.fromCharCode(65 + oIdx)}`}
-                                        className="mt-1.5 max-h-24 rounded border object-contain"
-                                      />
+                          {/* Audio / Subjective Candidate Response Area */}
+                          {isAudioQuestion ? (
+                            <div className="space-y-3 pt-2">
+                              {/* Candidate Voice Answer */}
+                              {ans?.audioAnswer ? (
+                                <div className="p-3 bg-emerald-50 rounded-lg border border-emerald-200 space-y-1.5">
+                                  <div className="flex items-center justify-between text-xs font-semibold text-emerald-900">
+                                    <span className="flex items-center gap-1.5">
+                                      <Mic className="h-4 w-4 text-emerald-700" />
+                                      Candidate Voice Recording:
+                                    </span>
+                                    {ans.audioDurationSeconds && (
+                                      <span className="text-[11px] font-mono font-normal text-emerald-700">
+                                        Duration: {ans.audioDurationSeconds}s
+                                      </span>
                                     )}
-                                    <div className="flex items-center gap-1.5 mt-1">
-                                      {isRightAnswer && (
-                                        <span className="text-[10px] font-bold text-emerald-700 flex items-center gap-0.5">
-                                          <CheckCircle2 className="h-2.5 w-2.5" /> Correct Answer
-                                        </span>
-                                      )}
-                                      {isCandidateChoice && (
-                                        <span className={`text-[10px] font-bold flex items-center gap-0.5 ${isRightAnswer ? 'text-emerald-700' : 'text-rose-700'}`}>
-                                          • Candidate Selected
-                                        </span>
-                                      )}
+                                  </div>
+                                  <audio controls src={ans.audioAnswer} className="w-full h-8" />
+                                </div>
+                              ) : (q.type === 'text-audio' || q.type === 'audio-audio') ? (
+                                <div className="p-2.5 bg-gray-50 rounded border text-xs text-muted-foreground italic">
+                                  No voice recording submitted.
+                                </div>
+                              ) : null}
+
+                              {/* Candidate Written Answer */}
+                              {ans?.textAnswer ? (
+                                <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
+                                  <span className="text-xs font-semibold text-slate-700 block mb-1">
+                                    Candidate Written Answer:
+                                  </span>
+                                  <p className="text-sm text-slate-900 whitespace-pre-wrap font-sans">
+                                    {ans.textAnswer}
+                                  </p>
+                                </div>
+                              ) : q.type === 'audio-text' ? (
+                                <div className="p-2.5 bg-gray-50 rounded border text-xs text-muted-foreground italic">
+                                  No written answer submitted.
+                                </div>
+                              ) : null}
+
+                              {/* AI Grading Breakdown */}
+                              {ans?.evaluation ? (
+                                <div className="p-3 bg-purple-50/70 rounded-lg border border-purple-200 space-y-2 text-xs text-purple-950">
+                                  <div className="flex items-center justify-between font-bold">
+                                    <span className="flex items-center gap-1 text-purple-900">
+                                      <Bot className="h-4 w-4 text-purple-600" />
+                                      Gemini AI Evaluation ({ans.evaluation.evaluationStatus})
+                                    </span>
+                                    <Badge variant="secondary" className="bg-purple-200/80 text-purple-900 font-bold">
+                                      {ans.evaluation.score} / {q.marks || 1} Marks ({ans.evaluation.percentage}%)
+                                    </Badge>
+                                  </div>
+
+                                  {ans.evaluation.transcript && (
+                                    <div className="p-2 rounded bg-white/70 border border-purple-100">
+                                      <strong className="text-purple-900">AI Speech Transcript: </strong>
+                                      <span className="italic text-gray-800">"{ans.evaluation.transcript}"</span>
                                     </div>
+                                  )}
+
+                                  <div className="p-2 rounded bg-white/70 border border-purple-100">
+                                    <strong className="text-purple-900">Evaluator Feedback: </strong>
+                                    <span className="text-gray-800">{ans.evaluation.feedback}</span>
                                   </div>
                                 </div>
-                              );
-                            })}
-                          </div>
+                              ) : (
+                                <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 text-xs text-amber-800 flex items-center justify-between">
+                                  <span>Pending AI Grading. Click "Grade with AI" above to evaluate.</span>
+                                </div>
+                              )}
+
+                              {/* Instructor Manual Score Override */}
+                              <div className="p-3 bg-gray-50 rounded-lg border border-gray-200 space-y-2">
+                                <span className="text-xs font-semibold text-gray-700 block">
+                                  Instructor Manual Score Adjustment:
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <Input
+                                    type="number"
+                                    min="0"
+                                    max={q.marks || 1}
+                                    step="0.5"
+                                    placeholder={`Score (0-${q.marks || 1})`}
+                                    value={overrideScores[q.id]?.score ?? (ans?.evaluation?.score !== undefined ? String(ans.evaluation.score) : '')}
+                                    onChange={(e) => {
+                                      setOverrideScores(prev => ({
+                                        ...prev,
+                                        [q.id]: {
+                                          score: e.target.value,
+                                          feedback: prev[q.id]?.feedback || ''
+                                        }
+                                      }));
+                                    }}
+                                    className="h-8 text-xs w-32 bg-white"
+                                  />
+                                  <Button
+                                    size="sm"
+                                    onClick={async () => {
+                                      const scoreVal = Number(overrideScores[q.id]?.score ?? ans?.evaluation?.score ?? 0);
+                                      if (isNaN(scoreVal)) {
+                                        toast.error('Enter a valid numerical score');
+                                        return;
+                                      }
+                                      if (!selectedCandidateForQAnalysis.attempt?.id) return;
+                                      const toastId = toast.loading('Saving updated score...');
+                                      try {
+                                        const res = await overrideAttemptScore(
+                                          selectedCandidateForQAnalysis.attempt.id,
+                                          q.id,
+                                          scoreVal,
+                                          'Score adjusted by instructor.'
+                                        );
+                                        if (res.success) {
+                                          toast.success('Score updated successfully!', { id: toastId });
+                                          await refresh(true);
+                                          const updatedAttempts = await getAttempts(id || '');
+                                          const updatedAttempt = updatedAttempts.find(a => a.id === selectedCandidateForQAnalysis.attempt?.id);
+                                          const updatedResults = await getResults(id || '');
+                                          const updatedResult = updatedResults.find(r => r.attemptId === selectedCandidateForQAnalysis.attempt?.id);
+                                          setSelectedCandidateForQAnalysis(prev => prev ? {
+                                            ...prev,
+                                            attempt: updatedAttempt || prev.attempt,
+                                            result: updatedResult || prev.result
+                                          } : null);
+                                        } else {
+                                          toast.error('Failed to update score', { id: toastId });
+                                        }
+                                      } catch (err: any) {
+                                        toast.error(err.message, { id: toastId });
+                                      }
+                                    }}
+                                    className="h-8 text-xs bg-[#008037] hover:bg-black font-semibold text-white px-3"
+                                  >
+                                    Save Score
+                                  </Button>
+                                </div>
+                              </div>
+                            </div>
+                          ) : (
+                            /* Standard MCQ Options */
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                              {q.options.map((opt, oIdx) => {
+                                const isCandidateChoice = ans?.selectedAnswer === oIdx;
+                                const isRightAnswer = q.correctAnswer === oIdx;
+
+                                let optBorder = 'border-gray-200 bg-gray-50/50 text-gray-700';
+                                if (isRightAnswer && isCandidateChoice) {
+                                  optBorder = 'border-emerald-500 bg-emerald-50 text-emerald-950 font-semibold ring-1 ring-emerald-400';
+                                } else if (isRightAnswer) {
+                                  optBorder = 'border-emerald-400 bg-emerald-50/60 text-emerald-900 font-semibold border-dashed';
+                                } else if (isCandidateChoice) {
+                                  optBorder = 'border-rose-400 bg-rose-50 text-rose-950 font-semibold ring-1 ring-rose-400';
+                                }
+
+                                return (
+                                  <div
+                                    key={oIdx}
+                                    className={`p-2.5 rounded-lg border text-xs flex items-start gap-2 ${optBorder}`}
+                                  >
+                                    <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 mt-0.5 ${
+                                      isRightAnswer
+                                        ? 'bg-emerald-600 text-white'
+                                        : isCandidateChoice
+                                        ? 'bg-rose-500 text-white'
+                                        : 'bg-gray-200 text-gray-700'
+                                    }`}>
+                                      {String.fromCharCode(65 + oIdx)}
+                                    </span>
+
+                                    <div className="flex-1 min-w-0">
+                                      <FormattedOptionText text={opt} />
+                                      {q.optionImages && q.optionImages[oIdx] && (
+                                        <img
+                                          src={q.optionImages[oIdx]}
+                                          alt={`Option ${String.fromCharCode(65 + oIdx)}`}
+                                          className="mt-1.5 max-h-24 rounded border object-contain"
+                                        />
+                                      )}
+                                      <div className="flex items-center gap-1.5 mt-1">
+                                        {isRightAnswer && (
+                                          <span className="text-[10px] font-bold text-emerald-700 flex items-center gap-0.5">
+                                            <CheckCircle2 className="h-2.5 w-2.5" /> Correct Answer
+                                          </span>
+                                        )}
+                                        {isCandidateChoice && (
+                                          <span className={`text-[10px] font-bold flex items-center gap-0.5 ${isRightAnswer ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                            • Candidate Selected
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       );
                     })
@@ -2996,7 +3427,28 @@ const ExamManage = () => {
                 </div>
 
                 {/* Footer */}
-                <div className="bg-white border-t border-emerald-100 p-3 px-5 flex justify-end shrink-0">
+                <div className="bg-white border-t border-emerald-100 p-3 px-5 flex items-center justify-end gap-2 shrink-0">
+                  <Button
+                    variant="outline"
+                    onClick={async () => {
+                      if (!exam || !selectedCandidateForQAnalysis) return;
+                      const toastId = toast.loading(`Generating PDF for ${selectedCandidateForQAnalysis.candidate.name}...`);
+                      try {
+                        await exportStudentBreakdownPdf(
+                          exam,
+                          selectedCandidateForQAnalysis.candidate,
+                          selectedCandidateForQAnalysis.result,
+                          selectedCandidateForQAnalysis.attempt
+                        );
+                        toast.success('Student Breakdown PDF downloaded!', { id: toastId });
+                      } catch (e: any) {
+                        toast.error('Failed to generate PDF: ' + (e?.message || 'Unknown error'), { id: toastId });
+                      }
+                    }}
+                    className="border-[#008037] text-[#008037] hover:bg-emerald-50 font-bold px-4 py-1.5 text-xs gap-1.5"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download PDF
+                  </Button>
                   <Button
                     onClick={() => setSelectedCandidateForQAnalysis(null)}
                     className="bg-[#008037] text-white hover:bg-black font-bold px-4 py-1.5 text-xs shadow-xs"

@@ -8,6 +8,63 @@ import { generateUUID, generateCode } from '../utils.js';
 
 const router = express.Router();
 let hasQuestionNegativeMarksColumn;
+let questionColumnsEnsured = false;
+
+export async function ensureQuestionColumns() {
+  if (questionColumnsEnsured) return;
+  try {
+    const [typeCol] = await pool.execute(`
+      SELECT DATA_TYPE 
+      FROM INFORMATION_SCHEMA.COLUMNS 
+      WHERE TABLE_SCHEMA = DATABASE() 
+        AND TABLE_NAME = 'questions' 
+        AND COLUMN_NAME = 'type'
+    `);
+    if (typeCol.length > 0 && typeCol[0].DATA_TYPE === 'enum') {
+      await pool.execute("ALTER TABLE questions MODIFY COLUMN type VARCHAR(50) NOT NULL DEFAULT 'mcq'");
+    }
+
+    const [caCol] = await pool.execute(`
+      SELECT IS_NULLABLE, COLUMN_DEFAULT 
+      FROM INFORMATION_SCHEMA.COLUMNS 
+      WHERE TABLE_SCHEMA = DATABASE() 
+        AND TABLE_NAME = 'questions' 
+        AND COLUMN_NAME = 'correct_answer'
+    `);
+    if (caCol.length > 0 && caCol[0].IS_NULLABLE === 'NO' && caCol[0].COLUMN_DEFAULT === null) {
+      await pool.execute("ALTER TABLE questions MODIFY COLUMN correct_answer INT DEFAULT 0");
+    }
+
+    const [rows] = await pool.execute(`
+      SELECT COLUMN_NAME 
+      FROM INFORMATION_SCHEMA.COLUMNS 
+      WHERE TABLE_SCHEMA = DATABASE() 
+        AND TABLE_NAME = 'questions'
+    `);
+    const cols = rows.map(r => r.COLUMN_NAME);
+
+    if (!cols.includes('negative_marks')) {
+      try {
+        await pool.execute("ALTER TABLE questions ADD COLUMN negative_marks DECIMAL(5, 2) DEFAULT NULL AFTER marks");
+      } catch (colErr) {
+        console.warn('Could not add negative_marks column:', colErr.message);
+      }
+    }
+    if (!cols.includes('audio_url')) {
+      await pool.execute("ALTER TABLE questions ADD COLUMN audio_url LONGTEXT DEFAULT NULL AFTER image_url");
+    }
+    if (!cols.includes('model_answer')) {
+      await pool.execute("ALTER TABLE questions ADD COLUMN model_answer LONGTEXT DEFAULT NULL AFTER audio_url");
+    }
+    if (!cols.includes('max_duration')) {
+      await pool.execute("ALTER TABLE questions ADD COLUMN max_duration INT DEFAULT 60 AFTER model_answer");
+    }
+
+    questionColumnsEnsured = true;
+  } catch (err) {
+    console.error('Error ensuring question columns:', err);
+  }
+}
 
 const supportsQuestionNegativeMarks = async () => {
   if (hasQuestionNegativeMarksColumn !== undefined) {
@@ -152,6 +209,8 @@ router.get('/code/:code', async (req, res) => {
       return res.status(404).json({ error: 'Exam not found or not active' });
     }
 
+    await ensureQuestionColumns();
+
     // Get questions for this exam
     const [questions] = await pool.execute(
       'SELECT * FROM questions WHERE exam_id = ? ORDER BY display_order',
@@ -162,7 +221,10 @@ router.get('/code/:code', async (req, res) => {
     const parsedQuestions = questions.map(q => ({
       ...q,
       options: parseOptions(q.options),
-      optionImages: safeJsonParse(q.option_images)
+      optionImages: safeJsonParse(q.option_images),
+      audioUrl: q.audio_url,
+      modelAnswer: q.model_answer,
+      maxDuration: q.max_duration ? Number(q.max_duration) : 60
     }));
 
     const exam = exams[0];
@@ -206,6 +268,8 @@ router.get('/:id', async (req, res) => {
       return res.status(404).json({ error: 'Exam not found' });
     }
 
+    await ensureQuestionColumns();
+
     // Get questions for this exam
     const [questions] = await pool.execute(
       'SELECT * FROM questions WHERE exam_id = ? ORDER BY display_order',
@@ -216,7 +280,10 @@ router.get('/:id', async (req, res) => {
     const parsedQuestions = questions.map(q => ({
       ...q,
       options: parseOptions(q.options),
-      optionImages: safeJsonParse(q.option_images)
+      optionImages: safeJsonParse(q.option_images),
+      audioUrl: q.audio_url,
+      modelAnswer: q.model_answer,
+      maxDuration: q.max_duration ? Number(q.max_duration) : 60
     }));
 
     const exam = exams[0];
@@ -434,11 +501,26 @@ router.delete('/:id', async (req, res) => {
 // ============================================================
 router.post('/:examId/questions', async (req, res) => {
   try {
+    await ensureQuestionColumns();
     const { examId } = req.params;
-    const { type, text, imageUrl, options, correctAnswer, optionImages, marks, negativeMarks, section, passage, passageGroupId } = req.body;
+    const {
+      type, text, imageUrl, options, correctAnswer, optionImages,
+      marks, negativeMarks, section, passage, passageGroupId,
+      audioUrl, modelAnswer, maxDuration
+    } = req.body;
 
-    if (!type || !text || !options || correctAnswer === undefined) {
-      return res.status(400).json({ error: 'Required fields missing' });
+    const isAudioType = ['text-audio', 'audio-text', 'audio-audio'].includes(type);
+
+    if (!type) {
+      return res.status(400).json({ error: 'Question type is required' });
+    }
+
+    if (!isAudioType && (!text || !options || correctAnswer === undefined)) {
+      return res.status(400).json({ error: 'Required fields missing for objective question' });
+    }
+
+    if (isAudioType && !text && !audioUrl) {
+      return res.status(400).json({ error: 'Question prompt text or audio is required' });
     }
 
     const id = generateUUID();
@@ -450,22 +532,29 @@ router.post('/:examId/questions', async (req, res) => {
     );
     const displayOrder = (orderResult[0].max_order || 0) + 1;
 
+    const finalOptions = Array.isArray(options) ? options : [];
+    const finalCorrectAnswer = correctAnswer !== undefined && correctAnswer !== null ? Number(correctAnswer) : 0;
+    const finalDuration = maxDuration ? parseInt(maxDuration, 10) : 60;
+    const finalText = text ? text.trim() : (isAudioType ? '(Listen to audio prompt)' : '');
+
     const canStoreQuestionNegativeMarks = await supportsQuestionNegativeMarks();
 
     const insertQuery = canStoreQuestionNegativeMarks
       ? `INSERT INTO questions (
-          id, exam_id, type, text, image_url, options, correct_answer,
-          option_images, display_order, marks, negative_marks, section, passage, passage_group_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          id, exam_id, type, text, image_url, audio_url, model_answer, max_duration,
+          options, correct_answer, option_images, display_order, marks, negative_marks,
+          section, passage, passage_group_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       : `INSERT INTO questions (
-          id, exam_id, type, text, image_url, options, correct_answer,
-          option_images, display_order, marks, section, passage, passage_group_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+          id, exam_id, type, text, image_url, audio_url, model_answer, max_duration,
+          options, correct_answer, option_images, display_order, marks,
+          section, passage, passage_group_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
     const insertValues = canStoreQuestionNegativeMarks
       ? [
-          id, examId, type, text, imageUrl || null,
-          JSON.stringify(options), correctAnswer,
+          id, examId, type, finalText, imageUrl || null, audioUrl || null, modelAnswer || null, finalDuration,
+          JSON.stringify(finalOptions), finalCorrectAnswer,
           optionImages ? JSON.stringify(optionImages) : null,
           displayOrder,
           marks || 1,
@@ -475,8 +564,8 @@ router.post('/:examId/questions', async (req, res) => {
           passageGroupId || null
         ]
       : [
-          id, examId, type, text, imageUrl || null,
-          JSON.stringify(options), correctAnswer,
+          id, examId, type, finalText, imageUrl || null, audioUrl || null, modelAnswer || null, finalDuration,
+          JSON.stringify(finalOptions), finalCorrectAnswer,
           optionImages ? JSON.stringify(optionImages) : null,
           displayOrder,
           marks || 1,
@@ -491,7 +580,9 @@ router.post('/:examId/questions', async (req, res) => {
     res.json({
       success: true,
       data: {
-        id, examId, type, text, imageUrl, options, correctAnswer, optionImages, marks, negativeMarks, section, passage, passageGroupId
+        id, examId, type, text: finalText, imageUrl, audioUrl, modelAnswer, maxDuration: finalDuration,
+        options: finalOptions, correctAnswer: finalCorrectAnswer, optionImages, marks, negativeMarks,
+        section, passage, passageGroupId
       },
       message: 'Question added successfully'
     });
@@ -506,37 +597,59 @@ router.post('/:examId/questions', async (req, res) => {
 // ============================================================
 router.put('/:examId/questions/:questionId', async (req, res) => {
   try {
+    await ensureQuestionColumns();
     const { examId, questionId } = req.params;
-    const { type, text, imageUrl, options, correctAnswer, optionImages, marks, negativeMarks, section, passage, passageGroupId } = req.body;
+    const {
+      type, text, imageUrl, options, correctAnswer, optionImages,
+      marks, negativeMarks, section, passage, passageGroupId,
+      audioUrl, modelAnswer, maxDuration
+    } = req.body;
 
-    if (!type || !text || !options || correctAnswer === undefined) {
-      return res.status(400).json({ error: 'Required fields missing' });
+    const isAudioType = ['text-audio', 'audio-text', 'audio-audio'].includes(type);
+
+    if (!type) {
+      return res.status(400).json({ error: 'Question type is required' });
     }
+
+    if (!isAudioType && (!text || !options || correctAnswer === undefined)) {
+      return res.status(400).json({ error: 'Required fields missing for objective question' });
+    }
+
+    if (isAudioType && !text && !audioUrl) {
+      return res.status(400).json({ error: 'Question prompt text or audio is required' });
+    }
+
+    const finalOptions = Array.isArray(options) ? options : [];
+    const finalCorrectAnswer = correctAnswer !== undefined && correctAnswer !== null ? Number(correctAnswer) : 0;
+    const finalDuration = maxDuration ? parseInt(maxDuration, 10) : 60;
+    const finalText = text ? text.trim() : (isAudioType ? '(Listen to audio prompt)' : '');
 
     const canStoreQuestionNegativeMarks = await supportsQuestionNegativeMarks();
 
     const updateQuery = canStoreQuestionNegativeMarks
       ? `UPDATE questions SET
-          type = ?, text = ?, image_url = ?, options = ?,
-          correct_answer = ?, option_images = ?, marks = ?, negative_marks = ?, section = ?,
-          passage = ?, passage_group_id = ?, updated_at = NOW()
+          type = ?, text = ?, image_url = ?, audio_url = ?, model_answer = ?, max_duration = ?,
+          options = ?, correct_answer = ?, option_images = ?, marks = ?, negative_marks = ?,
+          section = ?, passage = ?, passage_group_id = ?, updated_at = NOW()
         WHERE id = ? AND exam_id = ?`
       : `UPDATE questions SET
-          type = ?, text = ?, image_url = ?, options = ?,
-          correct_answer = ?, option_images = ?, marks = ?, section = ?,
-          passage = ?, passage_group_id = ?, updated_at = NOW()
+          type = ?, text = ?, image_url = ?, audio_url = ?, model_answer = ?, max_duration = ?,
+          options = ?, correct_answer = ?, option_images = ?, marks = ?,
+          section = ?, passage = ?, passage_group_id = ?, updated_at = NOW()
         WHERE id = ? AND exam_id = ?`;
 
     const updateValues = canStoreQuestionNegativeMarks
       ? [
-          type, text, imageUrl || null, JSON.stringify(options),
-          correctAnswer, optionImages ? JSON.stringify(optionImages) : null,
+          type, finalText, imageUrl || null, audioUrl || null, modelAnswer || null, finalDuration,
+          JSON.stringify(finalOptions),
+          finalCorrectAnswer, optionImages ? JSON.stringify(optionImages) : null,
           marks || 1, negativeMarks ?? null, section || null, passage || null, passageGroupId || null,
           questionId, examId
         ]
       : [
-          type, text, imageUrl || null, JSON.stringify(options),
-          correctAnswer, optionImages ? JSON.stringify(optionImages) : null,
+          type, finalText, imageUrl || null, audioUrl || null, modelAnswer || null, finalDuration,
+          JSON.stringify(finalOptions),
+          finalCorrectAnswer, optionImages ? JSON.stringify(optionImages) : null,
           marks || 1, section || null, passage || null, passageGroupId || null,
           questionId, examId
         ];

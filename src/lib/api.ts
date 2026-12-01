@@ -44,7 +44,10 @@ function toQuestion(question: any) {
     negativeMarks: question.negativeMarks ?? question.negative_marks ?? null,
     section: question.section,
     passage: question.passage,
-    passageGroupId: question.passageGroupId ?? question.passage_group_id
+    passageGroupId: question.passageGroupId ?? question.passage_group_id,
+    audioUrl: question.audioUrl ?? question.audio_url,
+    modelAnswer: question.modelAnswer ?? question.model_answer,
+    maxDuration: question.maxDuration ?? question.max_duration ?? 60
   };
 }
 
@@ -311,7 +314,10 @@ export async function addQuestion(
   negativeMarks?: number | null,
   section?: string,
   passage?: string,
-  passageGroupId?: string
+  passageGroupId?: string,
+  audioUrl?: string,
+  modelAnswer?: string,
+  maxDuration?: number
 ) {
   try {
     const res = await fetch(`${API_URL}/exams/${examId}/questions`, {
@@ -328,7 +334,10 @@ export async function addQuestion(
         negativeMarks,
         section,
         passage,
-        passageGroupId
+        passageGroupId,
+        audioUrl,
+        modelAnswer,
+        maxDuration
       })
     });
     const data = await res.json();
@@ -352,7 +361,10 @@ export async function updateQuestion(
   negativeMarks?: number | null,
   section?: string,
   passage?: string,
-  passageGroupId?: string
+  passageGroupId?: string,
+  audioUrl?: string,
+  modelAnswer?: string,
+  maxDuration?: number
 ) {
   try {
     const res = await fetch(`${API_URL}/exams/${examId}/questions/${questionId}`, {
@@ -369,7 +381,10 @@ export async function updateQuestion(
         negativeMarks,
         section,
         passage,
-        passageGroupId
+        passageGroupId,
+        audioUrl,
+        modelAnswer,
+        maxDuration
       })
     });
     return res.ok;
@@ -555,6 +570,9 @@ export async function submitAttempt(
       questionId: String(a?.questionId ?? ''),
       selectedAnswer: a?.selectedAnswer == null ? null : Number(a.selectedAnswer),
       timeSpentSeconds: Number(a?.timeSpentSeconds ?? 0),
+      ...(a?.audioAnswer ? { audioAnswer: String(a.audioAnswer) } : {}),
+      ...(a?.textAnswer !== undefined && a?.textAnswer !== null ? { textAnswer: String(a.textAnswer) } : {}),
+      ...(a?.audioDurationSeconds !== undefined ? { audioDurationSeconds: Number(a.audioDurationSeconds) } : {})
     }));
 
     let body: string;
@@ -665,6 +683,33 @@ export async function exportResultsCSV(examId: string) {
   } catch (error) {
     console.error('Export error:', error);
     return '';
+  }
+}
+
+export async function gradeAttemptWithAI(attemptId: string) {
+  try {
+    const res = await fetch(`${API_URL}/attempts/${attemptId}/grade-ai`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    });
+    return await res.json();
+  } catch (error) {
+    console.error('Grade attempt with AI error:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+export async function overrideAttemptScore(attemptId: string, questionId: string, score: number, feedback?: string) {
+  try {
+    const res = await fetch(`${API_URL}/attempts/${attemptId}/override-score`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ questionId, score, feedback })
+    });
+    return await res.json();
+  } catch (error) {
+    console.error('Override attempt score error:', error);
+    return { success: false, error: error.message };
   }
 }
 

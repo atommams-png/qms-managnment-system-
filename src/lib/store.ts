@@ -126,9 +126,16 @@ export async function addQuestion(
   negativeMarks?: number | null,
   section?: string,
   passage?: string,
-  passageGroupId?: string
+  passageGroupId?: string,
+  audioUrl?: string,
+  modelAnswer?: string,
+  maxDuration?: number
 ): Promise<Question | null> {
-  return await api.addQuestion(examId, type, text, options, correctAnswer, imageUrl, optionImages, marks, negativeMarks, section, passage, passageGroupId);
+  return await api.addQuestion(
+    examId, type, text, options, correctAnswer, imageUrl, optionImages,
+    marks, negativeMarks, section, passage, passageGroupId,
+    audioUrl, modelAnswer, maxDuration
+  );
 }
 
 export async function updateQuestion(
@@ -144,9 +151,16 @@ export async function updateQuestion(
   negativeMarks?: number | null,
   section?: string,
   passage?: string,
-  passageGroupId?: string
+  passageGroupId?: string,
+  audioUrl?: string,
+  modelAnswer?: string,
+  maxDuration?: number
 ): Promise<boolean> {
-  return await api.updateQuestion(examId, questionId, type, text, options, correctAnswer, imageUrl, optionImages, marks, negativeMarks, section, passage, passageGroupId);
+  return await api.updateQuestion(
+    examId, questionId, type, text, options, correctAnswer, imageUrl, optionImages,
+    marks, negativeMarks, section, passage, passageGroupId,
+    audioUrl, modelAnswer, maxDuration
+  );
 }
 
 export async function deleteQuestion(examId: string, questionId: string): Promise<boolean> {
@@ -258,4 +272,12 @@ export async function getResult(attemptId: string): Promise<ExamResult | undefin
 
 export async function exportResultsCSV(examId: string): Promise<string> {
   return await api.exportResultsCSV(examId);
+}
+
+export async function gradeAttemptWithAI(attemptId: string) {
+  return await api.gradeAttemptWithAI(attemptId);
+}
+
+export async function overrideAttemptScore(attemptId: string, questionId: string, score: number, feedback?: string) {
+  return await api.overrideAttemptScore(attemptId, questionId, score, feedback);
 }
