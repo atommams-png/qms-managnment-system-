@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { adminLogin } from '@/lib/store';
 import { Button } from '@/components/ui/button';
@@ -15,6 +15,11 @@ const AdminLogin = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const navigate = useNavigate();
+
+  // Preload the dashboard chunk while the admin enters credentials
+  useEffect(() => {
+    import('./AdminDashboard').catch(() => {});
+  }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
