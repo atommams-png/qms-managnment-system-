@@ -97,13 +97,13 @@ const TakeExam = () => {
         return;
       }
 
-      if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+      if (document.fullscreenElement) document.exitFullscreen?.().catch(() => { });
 
       // Clean up localStorage backup after successful submission
       if (storageKey) {
         try {
           localStorage.removeItem(storageKey);
-        } catch {}
+        } catch { }
       }
 
       // Disable back button after submission
@@ -220,18 +220,18 @@ const TakeExam = () => {
                   const match = parsed.find((p: any) => p.questionId === ans.questionId);
                   return match
                     ? {
-                        ...ans,
-                        selectedAnswer: match.selectedAnswer ?? null,
-                        audioAnswer: match.audioAnswer,
-                        textAnswer: match.textAnswer,
-                        audioDurationSeconds: match.audioDurationSeconds
-                      }
+                      ...ans,
+                      selectedAnswer: match.selectedAnswer ?? null,
+                      audioAnswer: match.audioAnswer,
+                      textAnswer: match.textAnswer,
+                      audioDurationSeconds: match.audioDurationSeconds
+                    }
                     : ans;
                 });
                 restoredFromLocal = true;
               }
             }
-          } catch {}
+          } catch { }
         }
 
         if (Array.isArray(att.answers) && att.answers.length > 0) {
@@ -239,12 +239,12 @@ const TakeExam = () => {
             const match = att.answers.find((a: any) => a.questionId === ans.questionId);
             return match
               ? {
-                  ...ans,
-                  selectedAnswer: match.selectedAnswer ?? null,
-                  audioAnswer: match.audioAnswer,
-                  textAnswer: match.textAnswer,
-                  audioDurationSeconds: match.audioDurationSeconds
-                }
+                ...ans,
+                selectedAnswer: match.selectedAnswer ?? null,
+                audioAnswer: match.audioAnswer,
+                textAnswer: match.textAnswer,
+                audioDurationSeconds: match.audioDurationSeconds
+              }
               : ans;
           });
           toast.info('Resumed previous exam attempt with saved answers');
@@ -338,7 +338,7 @@ const TakeExam = () => {
               })),
               tabSwitches: next,
               isSubmitted: false
-            } as any).catch(() => {});
+            } as any).catch(() => { });
           }
 
           if (next >= exam.settings.maxTabSwitches) {
@@ -559,7 +559,7 @@ const TakeExam = () => {
           isSubmitted: false
         } as any).then(ok => {
           if (ok) setAutoSaveStatus('saved');
-        }).catch(() => {});
+        }).catch(() => { });
       }
     }, intervalTime);
 
@@ -572,7 +572,7 @@ const TakeExam = () => {
       if (answers.length > 0 && storageKey) {
         try {
           localStorage.setItem(storageKey, JSON.stringify(answers));
-        } catch {}
+        } catch { }
       }
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
@@ -591,7 +591,7 @@ const TakeExam = () => {
       if (storageKey) {
         try {
           localStorage.setItem(storageKey, JSON.stringify(updated));
-        } catch {}
+        } catch { }
       }
       triggerAutoSave(updated);
       return updated;
@@ -608,7 +608,7 @@ const TakeExam = () => {
       if (storageKey) {
         try {
           localStorage.setItem(storageKey, JSON.stringify(updated));
-        } catch {}
+        } catch { }
       }
       triggerAutoSave(updated);
       return updated;
@@ -620,17 +620,17 @@ const TakeExam = () => {
       const updated = prev.map((a, i) =>
         i === currentQ
           ? {
-              ...a,
-              selectedAnswer: audioBase64 ? 0 : null,
-              audioAnswer: audioBase64,
-              audioDurationSeconds: durationSeconds
-            }
+            ...a,
+            selectedAnswer: audioBase64 ? 0 : null,
+            audioAnswer: audioBase64,
+            audioDurationSeconds: durationSeconds
+          }
           : a
       );
       if (storageKey) {
         try {
           localStorage.setItem(storageKey, JSON.stringify(updated));
-        } catch {}
+        } catch { }
       }
       triggerAutoSave(updated);
       return updated;
@@ -642,16 +642,16 @@ const TakeExam = () => {
       const updated = prev.map((a, i) =>
         i === currentQ
           ? {
-              ...a,
-              selectedAnswer: text.trim() ? 0 : null,
-              textAnswer: text
-            }
+            ...a,
+            selectedAnswer: text.trim() ? 0 : null,
+            textAnswer: text
+          }
           : a
       );
       if (storageKey) {
         try {
           localStorage.setItem(storageKey, JSON.stringify(updated));
-        } catch {}
+        } catch { }
       }
       triggerAutoSave(updated);
       return updated;
@@ -846,13 +846,12 @@ const TakeExam = () => {
                         <button
                           key={i}
                           onClick={() => navigateToQuestion(i)}
-                          className={`flex h-8 w-8 items-center justify-center rounded-md text-xs font-semibold transition-all cursor-pointer ${
-                            i === currentQ
+                          className={`flex h-8 w-8 items-center justify-center rounded-md text-xs font-semibold transition-all cursor-pointer ${i === currentQ
                               ? 'bg-primary text-primary-foreground ring-2 ring-primary/50'
                               : isQuestionAnswered(i)
-                              ? 'bg-success/20 text-success border border-success/40'
-                              : 'bg-muted text-muted-foreground hover:bg-muted/80 border border-border'
-                          }`}
+                                ? 'bg-success/20 text-success border border-success/40'
+                                : 'bg-muted text-muted-foreground hover:bg-muted/80 border border-border'
+                            }`}
                         >
                           {i + 1}
                         </button>
@@ -933,16 +932,14 @@ const TakeExam = () => {
                     <button
                       key={i}
                       onClick={() => selectAnswer(i)}
-                      className={`w-full rounded-lg border p-4 text-left transition-all ${
-                        currentAnswer === i
+                      className={`w-full rounded-lg border p-4 text-left transition-all ${currentAnswer === i
                           ? 'border-primary bg-primary/5 ring-2 ring-primary/20'
                           : 'border-border hover:border-primary/40 hover:bg-muted/50'
-                      }`}
+                        }`}
                     >
                       <div className="flex items-start gap-3">
-                        <span className={`mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-semibold mt-0.5 ${
-                          currentAnswer === i ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
-                        }`}>
+                        <span className={`mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-semibold mt-0.5 ${currentAnswer === i ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
+                          }`}>
                           {q.type === 'true-false' ? (opt === 'True' ? 'T' : 'F') : String.fromCharCode(65 + i)}
                         </span>
                         <div className="flex-1 min-w-0">
@@ -1032,13 +1029,12 @@ const TakeExam = () => {
                           key={i}
                           ref={el => { questionBtnRefs.current[i] = el; }}
                           onClick={() => navigateToQuestion(i)}
-                          className={`flex h-8 w-8 items-center justify-center rounded-md text-xs font-semibold transition-all cursor-pointer ${
-                            i === currentQ
+                          className={`flex h-8 w-8 items-center justify-center rounded-md text-xs font-semibold transition-all cursor-pointer ${i === currentQ
                               ? 'bg-primary text-primary-foreground ring-2 ring-primary/40 shadow-xs'
                               : isQuestionAnswered(i)
-                              ? 'bg-success/20 text-success border border-success/40 hover:bg-success/30 font-bold'
-                              : 'bg-muted text-muted-foreground hover:bg-muted/80 border border-border/60'
-                          }`}
+                                ? 'bg-success/20 text-success border border-success/40 hover:bg-success/30 font-bold'
+                                : 'bg-muted text-muted-foreground hover:bg-muted/80 border border-border/60'
+                            }`}
                         >
                           {i + 1}
                         </button>

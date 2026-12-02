@@ -55,6 +55,9 @@ export interface Exam {
   isActive: boolean;
   startDateTime?: string;
   endDateTime?: string;
+  questionCount?: number;
+  candidateCount?: number;
+  submittedCount?: number;
 }
 
 export type ExamAccessStatus = 'active' | 'not_started' | 'expired' | 'inactive' | 'invalid';

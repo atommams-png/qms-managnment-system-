@@ -1,4 +1,4 @@
-import { parseExamScheduleDate } from '@/lib/dateUtils';
+import { parseExamScheduleDate, parseUtcTimestamp } from '@/lib/dateUtils';
 import { autoSubmitExpiredAttempts } from '@/lib/store';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Exam, Candidate, ExamAttempt, ExamResult } from '@/lib/types';
@@ -95,34 +95,40 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
   const [isManualSpinning, setIsManualSpinning] = useState(false);
   const [selectedCandidate, setSelectedCandidate] = useState<EnrichedLiveCandidate | null>(null);
   const [currentTime, setCurrentTime] = useState<Date>(new Date());
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+  const countdownRef = useRef(refreshIntervalSec);
 
   // Clock tick to keep relative times and countdown updated
   useEffect(() => {
     const timer = setInterval(() => {
       setCurrentTime(new Date());
       if (autoRefresh) {
-        setCountdown(prev => {
-          if (prev <= 1) {
-            onRefresh().catch(() => {});
-            return refreshIntervalSec;
-          }
-          return prev - 1;
-        });
+        if (countdownRef.current <= 1) {
+          countdownRef.current = refreshIntervalSec;
+          setCountdown(refreshIntervalSec);
+          onRefreshRef.current().catch(() => { });
+        } else {
+          countdownRef.current -= 1;
+          setCountdown(countdownRef.current);
+        }
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [autoRefresh, refreshIntervalSec, onRefresh]);
+  }, [autoRefresh, refreshIntervalSec]);
 
   // Reset countdown when interval changes
   useEffect(() => {
+    countdownRef.current = refreshIntervalSec;
     setCountdown(refreshIntervalSec);
   }, [refreshIntervalSec]);
 
   const handleManualRefresh = async () => {
     setIsManualSpinning(true);
+    countdownRef.current = refreshIntervalSec;
     setCountdown(refreshIntervalSec);
     try {
-      await onRefresh();
+      await onRefreshRef.current();
       toast.success('Live monitor updated', { duration: 1500 });
     } catch {
       toast.error('Failed to refresh data');
@@ -133,8 +139,8 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
 
   // Helper to format relative time
   const formatTimeAgo = (dateStr?: string | null): { formatted: string; isActive: boolean } => {
-    if (!dateStr) return { formatted: 'Never', isActive: false };
-    const date = new Date(dateStr);
+    const date = parseUtcTimestamp(dateStr);
+    if (!date) return { formatted: 'Never', isActive: false };
     const diffMs = currentTime.getTime() - date.getTime();
     if (diffMs < 0) return { formatted: 'Just now', isActive: true };
 
@@ -151,9 +157,9 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
 
   // Helper to format elapsed duration
   const formatDuration = (startStr?: string, endStr?: string | null): string => {
-    if (!startStr) return '-';
-    const start = new Date(startStr);
-    const end = endStr ? new Date(endStr) : currentTime;
+    const start = parseUtcTimestamp(startStr);
+    if (!start) return '-';
+    const end = parseUtcTimestamp(endStr) ?? currentTime;
     const diffMs = Math.max(0, end.getTime() - start.getTime());
     const totalSec = Math.floor(diffMs / 1000);
     const mins = Math.floor(totalSec / 60);
@@ -177,38 +183,41 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
   const isExamExpired = useMemo(() => {
     if (!exam?.endDateTime) return false;
     const endDate = parseExamScheduleDate(exam.endDateTime);
-    return Boolean(endDate && new Date() > endDate);
-  }, [exam?.endDateTime]);
+    return Boolean(endDate && currentTime > endDate);
+  }, [exam?.endDateTime, currentTime]);
+
+  const autoSubmitTriggeredRef = useRef<string | null>(null);
 
   // Auto-submit expired attempts on component mount/detect
   useEffect(() => {
-    if (isExamExpired && attempts.some(a => !a.isSubmitted)) {
-      autoSubmitExpiredAttempts(exam.id)
-        .then(res => {
-          if (res.submittedCount > 0) {
-            toast.info(`Auto-submitted ${res.submittedCount} attempts from expired exam`);
-            onRefresh();
-          }
-        })
-        .catch(() => {});
+    const hasUnsubmitted = attempts.some(a => !a.isSubmitted);
+    if (!isExamExpired || !hasUnsubmitted) {
+      autoSubmitTriggeredRef.current = null;
+      return;
     }
+    if (autoSubmitTriggeredRef.current === exam.id) return;
+    autoSubmitTriggeredRef.current = exam.id;
+
+    autoSubmitExpiredAttempts(exam.id)
+      .then(res => {
+        if (res.submittedCount > 0) {
+          toast.info(`Auto-submitted ${res.submittedCount} attempts from expired exam`);
+          onRefreshRef.current();
+        }
+      })
+      .catch(() => { });
   }, [isExamExpired, exam?.id, attempts]);
 
   // Build list of all candidates merged with attempts and results
   const allLiveCandidates: EnrichedLiveCandidate[] = useMemo(() => {
-    // Map existing candidates
-    const mapped: EnrichedLiveCandidate[] = candidates.map(candidate => {
-      const attempt = attempts.find(a => a.candidateId === candidate.id);
-      const result = results.find(r => r.candidateId === candidate.id || (attempt && r.attemptId === attempt.id));
+    const durationMins = exam?.settings?.duration || 0;
+    const nowMs = currentTime.getTime();
 
-      const startedAt = attempt?.startedAt;
-      const submittedAt = attempt?.submittedAt;
-      const updatedAt = attempt?.updatedAt || attempt?.startedAt;
-
-      const durationMins = exam?.settings?.duration || 0;
+    const deriveAttemptStatus = (attempt?: ExamAttempt, result?: ExamResult) => {
+      const startedMs = attempt?.startedAt ? (parseUtcTimestamp(attempt.startedAt)?.getTime() ?? NaN) : NaN;
       const isDurationExpired = Boolean(
-        durationMins > 0 && startedAt &&
-        (Date.now() > new Date(startedAt).getTime() + durationMins * 60 * 1000 + 60000)
+        durationMins > 0 && !Number.isNaN(startedMs) &&
+        nowMs > startedMs + durationMins * 60 * 1000 + 60000
       );
       const isExpired = isExamExpired || isDurationExpired;
 
@@ -236,6 +245,38 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
         status = 'submitted';
         statusLabel = 'Submitted';
       }
+
+      return {
+        status,
+        statusLabel,
+        isLive,
+        isSubmitted,
+        isNotStarted,
+        tabSwitches,
+        isLimitExceeded,
+        hasTabViolation
+      };
+    };
+
+    // Map existing candidates
+    const mapped: EnrichedLiveCandidate[] = candidates.map(candidate => {
+      const attempt = attempts.find(a => a.candidateId === candidate.id);
+      const result = results.find(r => r.candidateId === candidate.id || (attempt && r.attemptId === attempt.id));
+
+      const startedAt = attempt?.startedAt;
+      const submittedAt = attempt?.submittedAt;
+      const updatedAt = attempt?.updatedAt || attempt?.startedAt;
+
+      const {
+        status,
+        statusLabel,
+        isLive,
+        isSubmitted,
+        isNotStarted,
+        tabSwitches,
+        isLimitExceeded,
+        hasTabViolation
+      } = deriveAttemptStatus(attempt, result);
 
       const answeredCount = attempt?.answers
         ? attempt.answers.filter(isAnswerFilled).length
@@ -287,35 +328,15 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
     attempts.forEach(attempt => {
       if (!candidateIds.has(attempt.candidateId)) {
         const result = results.find(r => r.attemptId === attempt.id || r.candidateId === attempt.candidateId);
-        const durationMins = exam?.settings?.duration || 0;
-        const isDurationExpired = Boolean(
-          durationMins > 0 && attempt.startedAt &&
-          (Date.now() > new Date(attempt.startedAt).getTime() + durationMins * 60 * 1000 + 60000)
-        );
-        const isExpired = isExamExpired || isDurationExpired;
-
-        const tabSwitches = attempt.tabSwitches ?? 0;
-        const isLimitExceeded = maxTabSwitches > 0 && tabSwitches >= maxTabSwitches;
-        const isAutoSubmittedExpired = Boolean(!attempt.isSubmitted && !result && isExpired);
-        const isSubmitted = Boolean(attempt.isSubmitted || result || isAutoSubmittedExpired);
-        const isLive = Boolean(!isSubmitted && !isExpired);
-        const hasTabViolation = tabSwitches > 0;
-
-        let status: EnrichedLiveCandidate['status'] = 'live';
-        let statusLabel = 'Live Active';
-        if (isLimitExceeded) {
-          status = 'limit_exceeded';
-          statusLabel = 'Limit Exceeded';
-        } else if (isLive && hasTabViolation) {
-          status = 'tab_alert';
-          statusLabel = 'Tab Alert';
-        } else if (isAutoSubmittedExpired) {
-          status = 'submitted';
-          statusLabel = 'Auto-submitted (Expired)';
-        } else if (isSubmitted) {
-          status = 'submitted';
-          statusLabel = 'Submitted';
-        }
+        const {
+          status,
+          statusLabel,
+          isLive,
+          isSubmitted,
+          tabSwitches,
+          isLimitExceeded,
+          hasTabViolation
+        } = deriveAttemptStatus(attempt, result);
 
         const answeredCount = attempt.answers
           ? attempt.answers.filter(isAnswerFilled).length
@@ -375,7 +396,7 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
     });
 
     return mapped;
-  }, [candidates, attempts, results, maxTabSwitches, totalQuestions, currentTime]);
+  }, [candidates, attempts, results, maxTabSwitches, totalQuestions, currentTime, isExamExpired, exam?.settings?.duration]);
 
   // Summary Metrics
   const summary = useMemo(() => {
@@ -486,9 +507,8 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
           <div className="flex items-center gap-1.5 bg-black/25 backdrop-blur-md border border-white/15 px-3 py-1.5 rounded-xl">
             <button
               onClick={() => setAutoRefresh(!autoRefresh)}
-              className={`flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer ${
-                autoRefresh ? 'text-emerald-300' : 'text-zinc-300 hover:text-white'
-              }`}
+              className={`flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer ${autoRefresh ? 'text-emerald-300' : 'text-zinc-300 hover:text-white'
+                }`}
               title={autoRefresh ? 'Auto-refresh active' : 'Auto-refresh paused'}
             >
               {autoRefresh ? (
@@ -533,18 +553,16 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
           <div className="bg-black/25 backdrop-blur-md border border-white/15 p-0.5 rounded-xl flex items-center">
             <button
               onClick={() => setViewMode('cards')}
-              className={`p-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                viewMode === 'cards' ? 'bg-white text-emerald-950 shadow-sm' : 'text-white/80 hover:text-white'
-              }`}
+              className={`p-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${viewMode === 'cards' ? 'bg-white text-emerald-950 shadow-sm' : 'text-white/80 hover:text-white'
+                }`}
               title="Card View"
             >
               <LayoutGrid className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={() => setViewMode('table')}
-              className={`p-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                viewMode === 'table' ? 'bg-white text-emerald-950 shadow-sm' : 'text-white/80 hover:text-white'
-              }`}
+              className={`p-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${viewMode === 'table' ? 'bg-white text-emerald-950 shadow-sm' : 'text-white/80 hover:text-white'
+                }`}
               title="Table View"
             >
               <TableIcon className="h-3.5 w-3.5" />
@@ -558,9 +576,8 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
         {/* Total Candidates */}
         <Card
           onClick={() => setStatusFilter('all')}
-          className={`cursor-pointer transition-all border-emerald-200/80 shadow-xs hover:shadow-md hover:border-emerald-400 ${
-            statusFilter === 'all' ? 'ring-2 ring-emerald-500 bg-emerald-50/70' : 'bg-white'
-          }`}
+          className={`cursor-pointer transition-all border-emerald-200/80 shadow-xs hover:shadow-md hover:border-emerald-400 ${statusFilter === 'all' ? 'ring-2 ring-emerald-500 bg-emerald-50/70' : 'bg-white'
+            }`}
         >
           <CardContent className="p-3 text-center">
             <div className="flex items-center justify-center gap-1.5 text-emerald-700 text-xs font-bold mb-1">
@@ -575,9 +592,8 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
         {/* Live Active Now */}
         <Card
           onClick={() => setStatusFilter('live')}
-          className={`cursor-pointer transition-all border-emerald-200 shadow-xs hover:shadow-md hover:border-emerald-500 ${
-            statusFilter === 'live' ? 'ring-2 ring-emerald-600 bg-emerald-100/70' : 'bg-emerald-50/40'
-          }`}
+          className={`cursor-pointer transition-all border-emerald-200 shadow-xs hover:shadow-md hover:border-emerald-500 ${statusFilter === 'live' ? 'ring-2 ring-emerald-600 bg-emerald-100/70' : 'bg-emerald-50/40'
+            }`}
         >
           <CardContent className="p-3 text-center">
             <div className="flex items-center justify-center gap-1.5 text-emerald-800 text-xs font-bold mb-1">
@@ -595,9 +611,8 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
         {/* Tab Switch Limit Exceeded */}
         <Card
           onClick={() => setStatusFilter('limit_exceeded')}
-          className={`cursor-pointer transition-all border-rose-200 shadow-xs hover:shadow-md hover:border-rose-400 ${
-            statusFilter === 'limit_exceeded' ? 'ring-2 ring-rose-500 bg-rose-50' : 'bg-rose-50/30'
-          }`}
+          className={`cursor-pointer transition-all border-rose-200 shadow-xs hover:shadow-md hover:border-rose-400 ${statusFilter === 'limit_exceeded' ? 'ring-2 ring-rose-500 bg-rose-50' : 'bg-rose-50/30'
+            }`}
         >
           <CardContent className="p-3 text-center">
             <div className="flex items-center justify-center gap-1.5 text-rose-700 text-xs font-bold mb-1">
@@ -612,9 +627,8 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
         {/* Tab Switch Warnings */}
         <Card
           onClick={() => setStatusFilter('tab_violations')}
-          className={`cursor-pointer transition-all border-amber-200 shadow-xs hover:shadow-md hover:border-amber-400 ${
-            statusFilter === 'tab_violations' ? 'ring-2 ring-amber-500 bg-amber-50' : 'bg-amber-50/30'
-          }`}
+          className={`cursor-pointer transition-all border-amber-200 shadow-xs hover:shadow-md hover:border-amber-400 ${statusFilter === 'tab_violations' ? 'ring-2 ring-amber-500 bg-amber-50' : 'bg-amber-50/30'
+            }`}
         >
           <CardContent className="p-3 text-center">
             <div className="flex items-center justify-center gap-1.5 text-amber-800 text-xs font-bold mb-1">
@@ -629,9 +643,8 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
         {/* Desktop Mode Bypass Alert */}
         <Card
           onClick={() => setStatusFilter('desktop_bypass')}
-          className={`cursor-pointer transition-all border-amber-300 shadow-xs hover:shadow-md hover:border-amber-500 ${
-            statusFilter === 'desktop_bypass' ? 'ring-2 ring-amber-600 bg-amber-100/50' : 'bg-amber-50/40'
-          }`}
+          className={`cursor-pointer transition-all border-amber-300 shadow-xs hover:shadow-md hover:border-amber-500 ${statusFilter === 'desktop_bypass' ? 'ring-2 ring-amber-600 bg-amber-100/50' : 'bg-amber-50/40'
+            }`}
         >
           <CardContent className="p-3 text-center">
             <div className="flex items-center justify-center gap-1.5 text-amber-900 text-xs font-bold mb-1">
@@ -646,9 +659,8 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
         {/* Submitted / Completed */}
         <Card
           onClick={() => setStatusFilter('submitted')}
-          className={`cursor-pointer transition-all border-blue-200 shadow-xs hover:shadow-md hover:border-blue-400 ${
-            statusFilter === 'submitted' ? 'ring-2 ring-blue-500 bg-blue-50' : 'bg-blue-50/30'
-          }`}
+          className={`cursor-pointer transition-all border-blue-200 shadow-xs hover:shadow-md hover:border-blue-400 ${statusFilter === 'submitted' ? 'ring-2 ring-blue-500 bg-blue-50' : 'bg-blue-50/30'
+            }`}
         >
           <CardContent className="p-3 text-center">
             <div className="flex items-center justify-center gap-1.5 text-blue-700 text-xs font-bold mb-1">
@@ -776,15 +788,14 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
             return (
               <div
                 key={c.candidate.id || idx}
-                className={`bg-white rounded-xl p-3.5 shadow-xs hover:shadow-md transition-all border flex flex-col justify-between gap-3 relative overflow-hidden ${
-                  hasExceeded
+                className={`bg-white rounded-xl p-3.5 shadow-xs hover:shadow-md transition-all border flex flex-col justify-between gap-3 relative overflow-hidden ${hasExceeded
                     ? 'border-rose-400 ring-1 ring-rose-200 bg-rose-50/10'
                     : isWarning
-                    ? 'border-amber-300 ring-1 ring-amber-100 bg-amber-50/10'
-                    : c.isLive
-                    ? 'border-emerald-300 hover:border-emerald-500'
-                    : 'border-emerald-200/90 hover:border-emerald-400'
-                }`}
+                      ? 'border-amber-300 ring-1 ring-amber-100 bg-amber-50/10'
+                      : c.isLive
+                        ? 'border-emerald-300 hover:border-emerald-500'
+                        : 'border-emerald-200/90 hover:border-emerald-400'
+                  }`}
               >
                 {/* Desktop Site Bypass Warning Banner */}
                 {c.isDesktopMode && (
@@ -860,27 +871,24 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-[11px] font-semibold text-gray-700 flex items-center gap-1">
-                      <AlertTriangle className={`h-3 w-3 ${
-                        hasExceeded ? 'text-rose-600' : isWarning ? 'text-amber-600' : 'text-emerald-600'
-                      }`} />
+                      <AlertTriangle className={`h-3 w-3 ${hasExceeded ? 'text-rose-600' : isWarning ? 'text-amber-600' : 'text-emerald-600'
+                        }`} />
                       <span>Tab Switches:</span>
                     </span>
-                    <span className={`font-mono font-extrabold text-xs ${
-                      hasExceeded ? 'text-rose-600' : isWarning ? 'text-amber-700' : 'text-emerald-700'
-                    }`}>
+                    <span className={`font-mono font-extrabold text-xs ${hasExceeded ? 'text-rose-600' : isWarning ? 'text-amber-700' : 'text-emerald-700'
+                      }`}>
                       {c.tabSwitches} / {c.maxTabSwitches}
                     </span>
                   </div>
                   {/* Gauge Bar */}
                   <div className="w-full bg-gray-100 rounded-full h-2 overflow-hidden border border-gray-200">
                     <div
-                      className={`h-full transition-all duration-300 rounded-full ${
-                        hasExceeded
+                      className={`h-full transition-all duration-300 rounded-full ${hasExceeded
                           ? 'bg-rose-600'
                           : isWarning
-                          ? 'bg-amber-500'
-                          : 'bg-emerald-500'
-                      }`}
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-500'
+                        }`}
                       style={{
                         width: `${Math.min(100, (c.tabSwitches / (c.maxTabSwitches || 1)) * 100)}%`
                       }}
@@ -912,7 +920,7 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
                         Score: {c.result.obtainedMarks}/{c.result.totalMarks} ({c.result.percentage}%)
                       </span>
                     ) : c.startedAt ? (
-                      <span>Started: {new Date(c.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                      <span>Started: {parseUtcTimestamp(c.startedAt)?.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) ?? '-'}</span>
                     ) : (
                       <span>Awaiting test launch</span>
                     )}
@@ -954,9 +962,8 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
                   return (
                     <tr
                       key={c.candidate.id || idx}
-                      className={`hover:bg-emerald-50/40 transition-colors ${
-                        c.isLimitExceeded ? 'bg-rose-50/20' : c.isDesktopMode ? 'bg-amber-50/15' : ''
-                      }`}
+                      className={`hover:bg-emerald-50/40 transition-colors ${c.isLimitExceeded ? 'bg-rose-50/20' : c.isDesktopMode ? 'bg-amber-50/15' : ''
+                        }`}
                     >
                       <td className="px-3.5 py-3 font-bold text-emerald-800">
                         #{idx + 1}
@@ -1012,13 +1019,12 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
                       </td>
 
                       <td className="px-3.5 py-3 text-center">
-                        <span className={`font-mono font-black text-xs ${
-                          c.isLimitExceeded
+                        <span className={`font-mono font-black text-xs ${c.isLimitExceeded
                             ? 'text-rose-600'
                             : c.hasTabViolation
-                            ? 'text-amber-700'
-                            : 'text-emerald-700'
-                        }`}>
+                              ? 'text-amber-700'
+                              : 'text-emerald-700'
+                          }`}>
                           {c.tabSwitches} / {c.maxTabSwitches}
                         </span>
                       </td>
@@ -1037,9 +1043,8 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
 
                       <td className="px-3.5 py-3 text-center">
                         {c.isLive ? (
-                          <span className={`text-[10px] font-semibold flex items-center justify-center gap-1 ${
-                            c.isHeartbeatActive ? 'text-emerald-700' : 'text-gray-500'
-                          }`}>
+                          <span className={`text-[10px] font-semibold flex items-center justify-center gap-1 ${c.isHeartbeatActive ? 'text-emerald-700' : 'text-gray-500'
+                            }`}>
                             {c.isHeartbeatActive ? (
                               <>
                                 <Wifi className="h-3 w-3 text-emerald-600 animate-pulse" />
@@ -1199,21 +1204,19 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
                     <ShieldAlert className="h-3.5 w-3.5 text-rose-600" />
                     Tab Switch Violations Audit
                   </h4>
-                  <span className={`font-mono font-extrabold text-sm ${
-                    selectedCandidate.isLimitExceeded ? 'text-rose-600' : 'text-emerald-700'
-                  }`}>
+                  <span className={`font-mono font-extrabold text-sm ${selectedCandidate.isLimitExceeded ? 'text-rose-600' : 'text-emerald-700'
+                    }`}>
                     {selectedCandidate.tabSwitches} / {selectedCandidate.maxTabSwitches} switches
                   </span>
                 </div>
                 <div className="w-full bg-gray-100 rounded-full h-2.5 overflow-hidden border border-gray-200">
                   <div
-                    className={`h-full transition-all duration-300 rounded-full ${
-                      selectedCandidate.isLimitExceeded
+                    className={`h-full transition-all duration-300 rounded-full ${selectedCandidate.isLimitExceeded
                         ? 'bg-rose-600'
                         : selectedCandidate.hasTabViolation
-                        ? 'bg-amber-500'
-                        : 'bg-emerald-500'
-                    }`}
+                          ? 'bg-amber-500'
+                          : 'bg-emerald-500'
+                      }`}
                     style={{
                       width: `${Math.min(100, (selectedCandidate.tabSwitches / (selectedCandidate.maxTabSwitches || 1)) * 100)}%`
                     }}
@@ -1223,8 +1226,8 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
                   {selectedCandidate.isLimitExceeded
                     ? '⚠️ Candidate reached the maximum permitted tab switches and was locked out or auto-submitted.'
                     : selectedCandidate.hasTabViolation
-                    ? `⚠️ Candidate has switched tabs ${selectedCandidate.tabSwitches} time(s). Close monitoring advised.`
-                    : '✓ Zero tab switches detected. Full compliance.'}
+                      ? `⚠️ Candidate has switched tabs ${selectedCandidate.tabSwitches} time(s). Close monitoring advised.`
+                      : '✓ Zero tab switches detected. Full compliance.'}
                 </p>
               </div>
 
@@ -1248,20 +1251,18 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
                     return (
                       <div
                         key={q.id || qIndex}
-                        className={`p-2 rounded-lg text-center border transition-all ${
-                          isAnswered
+                        className={`p-2 rounded-lg text-center border transition-all ${isAnswered
                             ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-bold'
                             : 'bg-gray-50 border-gray-200 text-gray-400'
-                        }`}
-                        title={`Q${qIndex + 1}: ${
-                          isAnswered
+                          }`}
+                        title={`Q${qIndex + 1}: ${isAnswered
                             ? isAudio
                               ? 'Voice Audio Answer Recorded'
                               : isText
-                              ? `Text Answer: "${ans?.textAnswer}"`
-                              : `Option ${(ans!.selectedAnswer as number) + 1}`
+                                ? `Text Answer: "${ans?.textAnswer}"`
+                                : `Option ${(ans!.selectedAnswer as number) + 1}`
                             : 'Not answered'
-                        }`}
+                          }`}
                       >
                         <div className="text-[10px] text-gray-500">Q{qIndex + 1}</div>
                         <div className="text-xs font-black mt-0.5">

@@ -17,7 +17,7 @@ import { AudioUploadInput } from '@/components/AudioUploadInput';
 import { QuestionAudioPlayer } from '@/components/QuestionAudioPlayer';
 import { exportExamResultsToExcel, previewQuestionsFromExcel, downloadQuestionsTemplate, downloadExamQuestionPaper } from '@/lib/excelUtils';
 import { exportExamDetailedPdfReport, ComparisonExamData, exportQuestionPaperPdf, exportStudentBreakdownPdf, exportAllStudentsBreakdownZip } from '@/lib/pdfUtils';
-import { formatExamScheduleDateTime, parseExamScheduleDate } from '@/lib/dateUtils';
+import { formatExamScheduleDateTime, parseExamScheduleDate, parseUtcTimestamp } from '@/lib/dateUtils';
 import Header from '@/components/Header';
 import { ExamResults3DAnalytics } from '@/components/ExamResults3DAnalytics';
 import DeviceBadge from '@/components/DeviceBadge';
@@ -106,7 +106,7 @@ const ExamManage = () => {
     return attempts.filter(a => {
       if (a.isSubmitted) return false;
       if (durationMins > 0 && a.startedAt) {
-        const started = new Date(a.startedAt).getTime();
+        const started = parseUtcTimestamp(a.startedAt)?.getTime() ?? NaN;
         if (!isNaN(started) && now > started + durationMins * 60 * 1000 + 60000) {
           return false;
         }

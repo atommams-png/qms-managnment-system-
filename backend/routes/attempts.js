@@ -92,6 +92,66 @@ const safeJsonParse = (value, fallback = []) => {
   }
 };
 
+/**
+ * Parses a MySQL TIMESTAMP string (stored/returned in UTC via db.js `timezone: 'Z'`)
+ * or an ISO-8601 timestamp into a Date without local timezone shifting.
+ */
+export const parseUtcTimestamp = (value) => {
+  if (!value) return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+  const str = String(value).trim();
+  if (!str) return null;
+  const bareMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?$/);
+  if (bareMatch) {
+    const frac = bareMatch[7] ? `.${bareMatch[7]}` : '';
+    const d = new Date(`${bareMatch[1]}-${bareMatch[2]}-${bareMatch[3]}T${bareMatch[4]}:${bareMatch[5]}:${bareMatch[6]}${frac}Z`);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const fallback = new Date(str);
+  return Number.isNaN(fallback.getTime()) ? null : fallback;
+};
+
+export const toUtcIsoString = (value) => {
+  const d = parseUtcTimestamp(value);
+  return d ? d.toISOString() : null;
+};
+
+/**
+ * Parses a wall-clock exam schedule DATETIME ("YYYY-MM-DD HH:mm:ss") using
+ * the caller's `tzOffsetMinutes` (from Date.prototype.getTimezoneOffset()) when available.
+ */
+export const parseExamScheduleDate = (value, tzOffsetMinutes) => {
+  if (!value) return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+  const str = String(value).trim();
+  if (!str) return null;
+
+  const parsedOffset = Number(tzOffsetMinutes);
+  const match = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (match && Number.isFinite(parsedOffset)) {
+    const utcMs = Date.UTC(
+      parseInt(match[1], 10),
+      parseInt(match[2], 10) - 1,
+      parseInt(match[3], 10),
+      match[4] !== undefined ? parseInt(match[4], 10) : 0,
+      match[5] !== undefined ? parseInt(match[5], 10) : 0,
+      match[6] !== undefined ? parseInt(match[6], 10) : 0
+    ) + parsedOffset * 60 * 1000;
+    const d = new Date(utcMs);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
+  const fallback = new Date(str);
+  return Number.isNaN(fallback.getTime()) ? null : fallback;
+};
+
+const normalizeAttemptTimestamps = (attempt) => ({
+  ...attempt,
+  started_at: toUtcIsoString(attempt.started_at) || attempt.started_at,
+  submitted_at: attempt.submitted_at ? (toUtcIsoString(attempt.submitted_at) || attempt.submitted_at) : null,
+  updated_at: attempt.updated_at ? (toUtcIsoString(attempt.updated_at) || attempt.updated_at) : null
+});
+
 // ============================================================
 // START OR RESUME EXAM ATTEMPT
 // ============================================================
@@ -164,7 +224,8 @@ router.post('/', async (req, res) => {
           answers: attempt.answers,
           tabSwitches: attempt.tab_switches,
           isSubmitted: false,
-          startedAt: attempt.started_at,
+          startedAt: toUtcIsoString(attempt.started_at) || attempt.started_at,
+          updatedAt: attempt.updated_at ? (toUtcIsoString(attempt.updated_at) || attempt.updated_at) : null,
           deviceType: attempt.device_type || deviceType,
           deviceName: attempt.device_name || deviceName,
           deviceOs: attempt.device_os || deviceOs,
@@ -235,7 +296,7 @@ router.get('/:id', async (req, res) => {
       return res.status(404).json({ error: 'Attempt not found' });
     }
 
-    const attempt = attempts[0];
+    const attempt = normalizeAttemptTimestamps(attempts[0]);
     attempt.answers = safeJsonParse(attempt.answers, []);
     attempt.device_info = safeJsonParse(attempt.device_info, null);
 
@@ -262,7 +323,7 @@ router.put('/:id', async (req, res) => {
       return res.status(400).json({ error: 'Answers must be an array' });
     }
 
-    const updateParts = ['answers = ?'];
+    const updateParts = ['answers = ?', 'updated_at = CURRENT_TIMESTAMP'];
     const values = [JSON.stringify(answers)];
 
     if (tabSwitches !== undefined) {
@@ -537,7 +598,7 @@ router.post('/:id/submit', async (req, res) => {
 // ============================================================
 // AUTO-SUBMIT EXPIRED ATTEMPTS (For expired exam schedule or elapsed duration)
 // ============================================================
-export async function autoSubmitExpiredAttempts(examId) {
+export async function autoSubmitExpiredAttempts(examId, tzOffsetMinutes) {
   if (!examId) return { submittedCount: 0 };
   let connection;
   try {
@@ -554,7 +615,10 @@ export async function autoSubmitExpiredAttempts(examId) {
     const exam = exams[0];
 
     const now = new Date();
-    const isExamWindowExpired = exam.end_date_time && (now > new Date(exam.end_date_time));
+    const examEndDate = exam.end_date_time
+      ? parseExamScheduleDate(exam.end_date_time, tzOffsetMinutes)
+      : null;
+    const isExamWindowExpired = Boolean(examEndDate && now > examEndDate);
     const durationMins = Number(exam.duration) || 0;
 
     // 2. Fetch unsubmitted attempts for this exam
@@ -570,7 +634,8 @@ export async function autoSubmitExpiredAttempts(examId) {
     const expiredAttempts = unsubmittedAttempts.filter(attempt => {
       if (isExamWindowExpired) return true;
       if (durationMins > 0 && attempt.started_at) {
-        const startedTime = new Date(attempt.started_at).getTime();
+        const startedDate = parseUtcTimestamp(attempt.started_at);
+        const startedTime = startedDate ? startedDate.getTime() : NaN;
         if (!isNaN(startedTime)) {
           const expiryTime = startedTime + (durationMins * 60 * 1000) + 60000;
           if (now.getTime() > expiryTime) return true;
@@ -660,17 +725,20 @@ export async function autoSubmitExpiredAttempts(examId) {
         obtainedMarks = Math.max(0, Math.round(obtainedMarks * 10) / 10);
         const percentage = totalMarks > 0 ? Math.round((obtainedMarks / totalMarks) * 100) : 0;
 
-        // Calculate appropriate submitted_at timestamp
+        // Calculate appropriate submitted_at timestamp (stored in UTC for db.js timezone: 'Z')
         let submittedAt = now;
-        if (exam.end_date_time && new Date(exam.end_date_time) < now) {
-          submittedAt = new Date(exam.end_date_time);
+        if (examEndDate && examEndDate < now) {
+          submittedAt = examEndDate;
         } else if (durationMins > 0 && attempt.started_at) {
-          const calculatedExpiry = new Date(new Date(attempt.started_at).getTime() + durationMins * 60 * 1000);
-          if (calculatedExpiry < now) submittedAt = calculatedExpiry;
+          const startedDate = parseUtcTimestamp(attempt.started_at);
+          if (startedDate) {
+            const calculatedExpiry = new Date(startedDate.getTime() + durationMins * 60 * 1000);
+            if (calculatedExpiry < now) submittedAt = calculatedExpiry;
+          }
         }
 
         const pad = n => String(n).padStart(2, '0');
-        const formattedSubmittedAt = `${submittedAt.getFullYear()}-${pad(submittedAt.getMonth() + 1)}-${pad(submittedAt.getDate())} ${pad(submittedAt.getHours())}:${pad(submittedAt.getMinutes())}:${pad(submittedAt.getSeconds())}`;
+        const formattedSubmittedAt = `${submittedAt.getUTCFullYear()}-${pad(submittedAt.getUTCMonth() + 1)}-${pad(submittedAt.getUTCDate())} ${pad(submittedAt.getUTCHours())}:${pad(submittedAt.getUTCMinutes())}:${pad(submittedAt.getUTCSeconds())}`;
 
         // Update attempt
         await connection.execute(
@@ -727,7 +795,8 @@ export async function autoSubmitExpiredAttempts(examId) {
 router.post('/exam/:examId/auto-submit-expired', async (req, res) => {
   try {
     const { examId } = req.params;
-    const result = await autoSubmitExpiredAttempts(examId);
+    const tzOffset = req.body?.tzOffset ?? req.query?.tzOffset;
+    const result = await autoSubmitExpiredAttempts(examId, tzOffset);
     res.json({
       success: true,
       data: result,
@@ -747,9 +816,10 @@ router.get('/exam/:examId', async (req, res) => {
   try {
     await ensureAttemptColumns();
     const { examId } = req.params;
+    const tzOffset = req.query?.tzOffset;
 
     // Automatically auto-submit any expired attempts before returning
-    await autoSubmitExpiredAttempts(examId);
+    await autoSubmitExpiredAttempts(examId, tzOffset);
 
     connection = await pool.getConnection();
     try {
@@ -772,7 +842,7 @@ router.get('/exam/:examId', async (req, res) => {
 
     res.json({
       success: true,
-      data: attempts
+      data: attempts.map(normalizeAttemptTimestamps)
     });
   } catch (error) {
     console.error('Get attempts error:', error);

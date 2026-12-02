@@ -50,9 +50,10 @@ router.get('/attempt/:attemptId', async (req, res) => {
 router.get('/exam/:examId', async (req, res) => {
   try {
     const { examId } = req.params;
+    const tzOffset = req.query?.tzOffset;
 
     // Automatically auto-submit any expired attempts before returning results
-    await autoSubmitExpiredAttempts(examId);
+    await autoSubmitExpiredAttempts(examId, tzOffset);
 
     const [results] = await pool.execute(
       `SELECT r.*,

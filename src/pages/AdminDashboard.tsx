@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import { getAdminSession, getExams, getVisibleExams, adminLogout, toggleExamActive, deleteExam, getCandidates, getAttempts } from '@/lib/store';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { getAdminSession, getExams, adminLogout, toggleExamActive, deleteExam } from '@/lib/store';
 import { Exam } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -18,6 +18,8 @@ const AdminDashboard = () => {
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'notStarted' | 'inactiveExpired'>('all');
   const [totalCandidates, setTotalCandidates] = useState(0);
   const [totalResults, setTotalResults] = useState(0);
+  const hasLoadedRef = useRef(false);
+  const inFlightRefreshRef = useRef<Promise<void> | null>(null);
  
   useEffect(() => {
     if (!getAdminSession()) {
@@ -66,46 +68,44 @@ const AdminDashboard = () => {
   };
 
   const refresh = async (manual = false) => {
+    if (inFlightRefreshRef.current) {
+      return inFlightRefreshRef.current;
+    }
+
+    const wasInitialLoad = !hasLoadedRef.current;
     if (manual) {
       setIsRefreshing(true);
-      if (exams.length === 0) setIsLoading(true);
+      if (wasInitialLoad) setIsLoading(true);
     }
-    try {
-      // Get all exams and filter based on user selection
-      const allExams = await getExams();
-      setExams(allExams || []);
 
-      // Calculate totals
-      if (allExams && allExams.length > 0) {
-        let candidates = 0;
-        let results = 0;
+    const task = (async () => {
+      try {
+        const allExams = (await getExams()) || [];
+        setExams(allExams);
 
-        for (const exam of allExams) {
-          const examCandidates = await getCandidates(exam.id);
-          candidates += (examCandidates || []).length;
-
-          const examAttempts = await getAttempts(exam.id);
-          results += (examAttempts || []).filter(a => a.isSubmitted).length;
-        }
-
+        const candidates = allExams.reduce((sum, exam) => sum + Number(exam.candidateCount ?? 0), 0);
+        const results = allExams.reduce((sum, exam) => sum + Number(exam.submittedCount ?? 0), 0);
         setTotalCandidates(candidates);
         setTotalResults(results);
-      } else {
-        setTotalCandidates(0);
-        setTotalResults(0);
+        hasLoadedRef.current = true;
+
+        if (manual && !wasInitialLoad) {
+          toast.success('Exams refreshed');
+        }
+      } catch (error) {
+        console.error('Error loading exams:', error);
+        if (manual) {
+          toast.error('Failed to load exams');
+        }
+      } finally {
+        setIsLoading(false);
+        setIsRefreshing(false);
+        inFlightRefreshRef.current = null;
       }
-      if (manual && !isLoading) {
-        toast.success('Exams refreshed');
-      }
-    } catch (error) {
-      console.error('Error loading exams:', error);
-      if (manual) {
-        toast.error('Failed to load exams');
-      }
-    } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
-    }
+    })();
+
+    inFlightRefreshRef.current = task;
+    return task;
   };
 
   const copyCode = (code: string) => {

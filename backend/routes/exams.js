@@ -165,12 +165,26 @@ router.get('/', async (req, res) => {
   try {
     const [exams] = await pool.execute(`
       SELECT e.*,
-             COUNT(DISTINCT q.id) as question_count,
-             COUNT(DISTINCT c.id) as candidate_count
+             COALESCE(q.question_count, 0) AS question_count,
+             COALESCE(c.candidate_count, 0) AS candidate_count,
+             COALESCE(ea.submitted_count, 0) AS submitted_count
       FROM exams e
-      LEFT JOIN questions q ON e.id = q.exam_id
-      LEFT JOIN candidates c ON e.id = c.exam_id
-      GROUP BY e.id
+      LEFT JOIN (
+        SELECT exam_id, COUNT(*) AS question_count
+        FROM questions
+        GROUP BY exam_id
+      ) q ON e.id = q.exam_id
+      LEFT JOIN (
+        SELECT exam_id, COUNT(*) AS candidate_count
+        FROM candidates
+        GROUP BY exam_id
+      ) c ON e.id = c.exam_id
+      LEFT JOIN (
+        SELECT exam_id, COUNT(*) AS submitted_count
+        FROM exam_attempts
+        WHERE is_submitted = 1
+        GROUP BY exam_id
+      ) ea ON e.id = ea.exam_id
       ORDER BY e.created_at DESC
     `);
 

@@ -86,3 +86,39 @@ export function getExamScheduleDateParts(value?: string | Date | null): { date: 
     time: `${hours}:${minutes}`
   };
 }
+
+/**
+ * Parses a database TIMESTAMP value (e.g. MySQL "YYYY-MM-DD HH:mm:ss" returned
+ * from a UTC connection with dateStrings: true, or an ISO-8601 string) as a Date.
+ * Bare date-time strings without an explicit timezone suffix are treated as UTC.
+ */
+export function parseUtcTimestamp(value?: string | Date | null): Date | null {
+  if (!value) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+
+  const str = String(value).trim();
+  if (!str) return null;
+
+  const bareMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?$/);
+  if (bareMatch) {
+    const frac = bareMatch[7] ? `.${bareMatch[7]}` : '';
+    const date = new Date(
+      `${bareMatch[1]}-${bareMatch[2]}-${bareMatch[3]}T${bareMatch[4]}:${bareMatch[5]}:${bareMatch[6]}${frac}Z`
+    );
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+
+  const fallback = new Date(str);
+  return Number.isNaN(fallback.getTime()) ? null : fallback;
+}
+
+/**
+ * Normalizes a database TIMESTAMP value to an ISO-8601 UTC string ("...Z").
+ * Returns null if the input is empty or invalid.
+ */
+export function toUtcIsoString(value?: string | Date | null): string | null {
+  const date = parseUtcTimestamp(value);
+  return date ? date.toISOString() : null;
+}

@@ -2,6 +2,8 @@
 // API SERVICE - Connects React to MySQL Backend
 // ============================================================
 
+import { toUtcIsoString } from './dateUtils';
+
 const getApiBaseUrl = () => {
   if (import.meta.env.VITE_API_URL) return import.meta.env.VITE_API_URL;
   if (typeof window !== 'undefined') {
@@ -73,8 +75,9 @@ function toExam(exam: any) {
     isActive: Boolean(exam.isActive ?? exam.is_active),
     startDateTime: exam.startDateTime ?? exam.start_date_time,
     endDateTime: exam.endDateTime ?? exam.end_date_time,
-    questionCount: exam.questionCount ?? exam.question_count,
-    candidateCount: exam.candidateCount ?? exam.candidate_count
+    questionCount: Number(exam.questionCount ?? exam.question_count ?? 0),
+    candidateCount: Number(exam.candidateCount ?? exam.candidate_count ?? 0),
+    submittedCount: Number(exam.submittedCount ?? exam.submitted_count ?? 0)
   };
 }
 
@@ -113,14 +116,18 @@ function toAttempt(attempt: any) {
     try { parsedCandDeviceInfo = JSON.parse(parsedCandDeviceInfo); } catch {}
   }
 
+  const rawStartedAt = attempt.startedAt ?? attempt.started_at;
+  const rawSubmittedAt = attempt.submittedAt ?? attempt.submitted_at;
+  const rawUpdatedAt = attempt.updatedAt ?? attempt.updated_at ?? null;
+
   return {
     id: attempt.id,
     candidateId: attempt.candidateId ?? attempt.candidate_id,
     examId: attempt.examId ?? attempt.exam_id,
     answers: Array.isArray(attempt.answers) ? attempt.answers : [],
-    startedAt: attempt.startedAt ?? attempt.started_at,
-    submittedAt: attempt.submittedAt ?? attempt.submitted_at,
-    updatedAt: attempt.updatedAt ?? attempt.updated_at ?? null,
+    startedAt: toUtcIsoString(rawStartedAt) ?? rawStartedAt,
+    submittedAt: rawSubmittedAt ? (toUtcIsoString(rawSubmittedAt) ?? rawSubmittedAt) : null,
+    updatedAt: rawUpdatedAt ? (toUtcIsoString(rawUpdatedAt) ?? rawUpdatedAt) : null,
     tabSwitches: parseInt(attempt.tabSwitches ?? attempt.tab_switches ?? 0, 10),
     isSubmitted: Boolean(attempt.isSubmitted ?? attempt.is_submitted),
     deviceType: attempt.deviceType ?? attempt.device_type ?? attempt.candidate_device_type,
@@ -614,7 +621,8 @@ export async function submitAttempt(
 export async function getAttempts(examId?: string) {
   try {
     if (!examId) return [];
-    const res = await fetch(`${API_URL}/attempts/exam/${examId}`);
+    const tzOffset = new Date().getTimezoneOffset();
+    const res = await fetch(`${API_URL}/attempts/exam/${examId}?tzOffset=${tzOffset}`);
     const data = await res.json();
     return (data.data || []).map(toAttempt);
   } catch (error) {
@@ -626,9 +634,11 @@ export async function getAttempts(examId?: string) {
 export async function autoSubmitExpiredAttempts(examId?: string): Promise<{ submittedCount: number }> {
   try {
     if (!examId) return { submittedCount: 0 };
+    const tzOffset = new Date().getTimezoneOffset();
     const res = await fetch(`${API_URL}/attempts/exam/${examId}/auto-submit-expired`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' }
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tzOffset })
     });
     const data = await res.json();
     return data.data || { submittedCount: 0 };
@@ -656,7 +666,8 @@ export async function getAttempt(id: string) {
 export async function getResults(examId?: string) {
   try {
     if (!examId) return [];
-    const res = await fetch(`${API_URL}/results/exam/${examId}`);
+    const tzOffset = new Date().getTimezoneOffset();
+    const res = await fetch(`${API_URL}/results/exam/${examId}?tzOffset=${tzOffset}`);
     const data = await res.json();
     return (data.data || []).map(toResult);
   } catch (error) {
