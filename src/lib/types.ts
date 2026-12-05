@@ -13,6 +13,36 @@ export type QuestionType =
   | 'audio-text'
   | 'audio-audio';
 
+export type RegistrationFieldType =
+  | 'text'
+  | 'number'
+  | 'textarea'
+  | 'select'
+  | 'date'
+  | 'file';
+
+export interface CustomRegistrationField {
+  id: string;
+  label: string;
+  type: RegistrationFieldType;
+  placeholder?: string;
+  required: boolean;
+  options?: string[];
+}
+
+export interface CandidateCustomFieldFile {
+  fileName: string;
+  fileType: string;
+  fileSize: number;
+  dataUrl: string;
+}
+
+export interface CandidateCustomFieldValue {
+  label: string;
+  type: RegistrationFieldType;
+  value: string | CandidateCustomFieldFile;
+}
+
 export interface ExamSettings {
   duration: number; // minutes
   marksPerQuestion: number;
@@ -50,6 +80,7 @@ export interface Exam {
   name: string;
   code: string;
   settings: ExamSettings;
+  registrationFields?: CustomRegistrationField[];
   questions: Question[];
   createdAt: string;
   isActive: boolean;
@@ -72,6 +103,7 @@ export interface Candidate {
   usn: string;
   department: string;
   section: string;
+  customFields?: Record<string, CandidateCustomFieldValue>;
   deviceType?: string;
   deviceName?: string;
   deviceOs?: string;
@@ -87,6 +119,8 @@ export interface CandidateAnswer {
   textAnswer?: string;
   audioAnswer?: string;
   audioDurationSeconds?: number;
+  audioListenCount?: number;
+  audioAttemptCount?: number;
   evaluation?: {
     score: number;
     maxMarks: number;

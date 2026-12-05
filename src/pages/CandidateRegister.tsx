@@ -3,13 +3,16 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { getExamByCode, getExamAccessStatus, registerCandidate } from '@/lib/store';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { ArrowLeft, AlertTriangle, Mic, MicOff, Volume2, CheckCircle2, AlertCircle, RefreshCw, Play, Square, RotateCcw, Radio } from 'lucide-react';
+import { ArrowLeft, AlertTriangle, Mic, MicOff, Volume2, CheckCircle2, AlertCircle, RefreshCw, Play, Square, RotateCcw, Radio, FileText, X } from 'lucide-react';
 import { toast } from 'sonner';
 import Header from '@/components/Header';
 import { detectDeviceAsync, DeviceInfo } from '@/lib/deviceDetector';
 import DeviceBadge from '@/components/DeviceBadge';
+import { CandidateCustomFieldFile, CandidateCustomFieldValue, CustomRegistrationField } from '@/lib/types';
+import { fileToBase64 } from '@/lib/utils';
 
 const CandidateRegister = () => {
   const { code } = useParams<{ code: string }>();
@@ -19,6 +22,7 @@ const CandidateRegister = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [detectedDev, setDetectedDev] = useState<DeviceInfo | null>(null);
   const [form, setForm] = useState({ name: '', email: '', phone: '', college: '', usn: '', department: '', section: '' });
+  const [customValues, setCustomValues] = useState<Record<string, string | CandidateCustomFieldFile>>({});
   const [errors, setErrors] = useState({ name: '', email: '', phone: '' });
 
   // Microphone pre-flight check state
@@ -425,6 +429,47 @@ const CandidateRegister = () => {
       return;
     }
 
+    const registrationFields: CustomRegistrationField[] = Array.isArray(exam.registrationFields)
+      ? exam.registrationFields
+      : [];
+
+    for (const field of registrationFields) {
+      const val = customValues[field.id];
+      if (field.required) {
+        if (field.type === 'file') {
+          const fileVal = val as CandidateCustomFieldFile | undefined;
+          if (!fileVal || !fileVal.dataUrl) {
+            toast.error(`Please upload "${field.label}"`);
+            return;
+          }
+        } else if (!val || !String(val).trim()) {
+          toast.error(`Please fill "${field.label}"`);
+          return;
+        }
+      }
+    }
+
+    const customFieldsPayload: Record<string, CandidateCustomFieldValue> = {};
+    for (const field of registrationFields) {
+      const val = customValues[field.id];
+      if (field.type === 'file') {
+        const fileVal = val as CandidateCustomFieldFile | undefined;
+        if (fileVal && fileVal.dataUrl) {
+          customFieldsPayload[field.id] = {
+            label: field.label,
+            type: field.type,
+            value: fileVal,
+          };
+        }
+      } else if (val !== undefined && String(val).trim() !== '') {
+        customFieldsPayload[field.id] = {
+          label: field.label,
+          type: field.type,
+          value: String(val).trim(),
+        };
+      }
+    }
+
     // Verify microphone permission before entering if exam has voice questions
     if (requiresMicrophone) {
       if (micPermission !== 'granted') {
@@ -457,6 +502,7 @@ const CandidateRegister = () => {
     // Register candidate with verified device telemetry
     const res = await registerCandidate({
       ...form,
+      customFields: Object.keys(customFieldsPayload).length > 0 ? customFieldsPayload : undefined,
       examId: exam.id,
       deviceType: currentDevice.deviceType,
       deviceName: currentDevice.deviceLabel,
@@ -487,6 +533,41 @@ const CandidateRegister = () => {
     if (key === 'name') setErrors(prev => ({ ...prev, name: '' }));
     if (key === 'email') setErrors(prev => ({ ...prev, email: '' }));
     if (key === 'phone') setErrors(prev => ({ ...prev, phone: '' }));
+  };
+
+  const handleCustomFileSelect = async (field: CustomRegistrationField, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const isAllowed = file.type.startsWith('image/') || file.type === 'application/pdf';
+    if (!isAllowed) {
+      toast.error('Please upload an image (JPG/PNG) or PDF file');
+      e.target.value = '';
+      return;
+    }
+
+    const maxBytes = 2 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      toast.error('File size must be 2 MB or less');
+      e.target.value = '';
+      return;
+    }
+
+    try {
+      const dataUrl = await fileToBase64(file);
+      setCustomValues(prev => ({
+        ...prev,
+        [field.id]: {
+          fileName: file.name,
+          fileType: file.type,
+          fileSize: file.size,
+          dataUrl,
+        },
+      }));
+      toast.success(`${field.label} uploaded`);
+    } catch {
+      toast.error(`Failed to read ${file.name}`);
+    }
   };
 
   return (
@@ -553,6 +634,128 @@ const CandidateRegister = () => {
                   </div>
                 ))}
               </div>
+
+              {/* Dynamic Custom Registration & Marks Card Fields */}
+              {Array.isArray(exam.registrationFields) && exam.registrationFields.length > 0 && (
+                <div className="pt-4 border-t border-border space-y-3">
+                  <div>
+                    <h4 className="text-sm font-semibold text-foreground">
+                      Additional Student &amp; Marks Card Details
+                    </h4>
+                    <p className="text-xs text-muted-foreground">
+                      Please provide the required academic / entrance test details below
+                    </p>
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {(exam.registrationFields as CustomRegistrationField[]).map((field) => {
+                      const val = customValues[field.id];
+                      const isWide = field.type === 'textarea' || field.type === 'file';
+                      return (
+                        <div key={field.id} className={`space-y-2 ${isWide ? 'sm:col-span-2' : ''}`}>
+                          <Label>
+                            {field.label}
+                            {field.required && <span className="text-destructive ml-1">*</span>}
+                          </Label>
+
+                          {field.type === 'textarea' ? (
+                            <Textarea
+                              placeholder={field.placeholder || `Enter ${field.label}`}
+                              value={typeof val === 'string' ? val : ''}
+                              onChange={(e) => setCustomValues(prev => ({ ...prev, [field.id]: e.target.value }))}
+                              required={field.required}
+                              rows={2}
+                            />
+                          ) : field.type === 'select' ? (
+                            <select
+                              aria-label={field.label}
+                              value={typeof val === 'string' ? val : ''}
+                              onChange={(e) => setCustomValues(prev => ({ ...prev, [field.id]: e.target.value }))}
+                              required={field.required}
+                              className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                            >
+                              <option value="">Select {field.label}</option>
+                              {(field.options || []).map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          ) : field.type === 'file' ? (
+                            <div className="space-y-2">
+                              {(() => {
+                                const fileVal = typeof val === 'object' && val !== null ? (val as CandidateCustomFieldFile) : null;
+                                return (
+                                  <>
+                                    <div className="flex items-center gap-2">
+                                      <input
+                                        type="file"
+                                        accept="image/*,.pdf,application/pdf"
+                                        onChange={(e) => handleCustomFileSelect(field, e)}
+                                        className="flex-1 rounded-md border border-border bg-background px-3 py-2 text-xs sm:text-sm file:border-0 file:bg-transparent file:text-xs file:font-semibold file:text-foreground cursor-pointer"
+                                      />
+                                      {fileVal && (
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="icon"
+                                          onClick={() => {
+                                            setCustomValues(prev => {
+                                              const next = { ...prev };
+                                              delete next[field.id];
+                                              return next;
+                                            });
+                                          }}
+                                          className="h-9 w-9 bg-white text-rose-600 border-rose-200 hover:bg-rose-600 hover:text-white focus:bg-white focus:text-rose-600"
+                                          title="Remove uploaded file"
+                                        >
+                                          <X className="h-4 w-4" />
+                                        </Button>
+                                      )}
+                                    </div>
+                                    {field.placeholder && !fileVal && (
+                                      <p className="text-[11px] text-muted-foreground">{field.placeholder}</p>
+                                    )}
+                                    {fileVal && (
+                                      <div className="flex items-center gap-3 rounded-lg border border-emerald-200 bg-emerald-50/50 p-2">
+                                        {fileVal.fileType.startsWith('image/') ? (
+                                          <img
+                                            src={fileVal.dataUrl}
+                                            alt={fileVal.fileName}
+                                            className="h-12 w-12 rounded object-cover border border-emerald-200 shrink-0"
+                                          />
+                                        ) : (
+                                          <div className="h-10 w-10 rounded bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                                            <FileText className="h-5 w-5" />
+                                          </div>
+                                        )}
+                                        <div className="min-w-0 flex-1">
+                                          <p className="text-xs font-semibold text-gray-900 truncate">{fileVal.fileName}</p>
+                                          <p className="text-[11px] text-muted-foreground">
+                                            {(fileVal.fileSize / 1024).toFixed(1)} KB
+                                          </p>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </>
+                                );
+                              })()}
+                            </div>
+                          ) : (
+                            <Input
+                              type={field.type === 'number' ? 'number' : field.type === 'date' ? 'date' : 'text'}
+                              step={field.type === 'number' ? 'any' : undefined}
+                              placeholder={field.placeholder || `Enter ${field.label}`}
+                              value={typeof val === 'string' ? val : ''}
+                              onChange={(e) => setCustomValues(prev => ({ ...prev, [field.id]: e.target.value }))}
+                              required={field.required}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Microphone Pre-Flight Verification for Voice Exams */}
               {requiresMicrophone && (

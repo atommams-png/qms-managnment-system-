@@ -9,6 +9,26 @@ import { generateUUID, generateCode } from '../utils.js';
 const router = express.Router();
 let hasQuestionNegativeMarksColumn;
 let questionColumnsEnsured = false;
+let examColumnsEnsured = false;
+
+export async function ensureExamColumns() {
+  if (examColumnsEnsured) return;
+  try {
+    const [rows] = await pool.execute(`
+      SELECT COLUMN_NAME
+      FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'exams'
+    `);
+    const cols = rows.map(r => r.COLUMN_NAME);
+    if (!cols.includes('registration_fields')) {
+      await pool.execute("ALTER TABLE exams ADD COLUMN registration_fields JSON DEFAULT NULL AFTER question_timer");
+    }
+    examColumnsEnsured = true;
+  } catch (err) {
+    console.error('Error ensuring exam columns:', err);
+  }
+}
 
 export async function ensureQuestionColumns() {
   if (questionColumnsEnsured) return;
@@ -158,11 +178,47 @@ export const clearExamCache = (examIdOrCode) => {
   }
 };
 
+const parseRegistrationFields = (rawFields) => {
+  if (!rawFields) return [];
+  let parsed = rawFields;
+  if (typeof rawFields === 'string') {
+    parsed = safeJsonParse(rawFields, []);
+  }
+  return Array.isArray(parsed) ? parsed : [];
+};
+
+const normalizeRegistrationFieldsInput = (fields) => {
+  if (!Array.isArray(fields)) return [];
+  const allowedTypes = new Set(['text', 'number', 'textarea', 'select', 'date', 'file']);
+  return fields
+    .map((f, idx) => {
+      const label = String(f?.label ?? '').trim();
+      if (!label) return null;
+      const type = allowedTypes.has(f?.type) ? f.type : 'text';
+      const id = String(f?.id ?? '').trim() || `field_${idx + 1}`;
+      const placeholder = f?.placeholder ? String(f.placeholder).trim() : '';
+      const required = Boolean(f?.required);
+      const options = type === 'select' && Array.isArray(f?.options)
+        ? f.options.map(o => String(o).trim()).filter(Boolean)
+        : undefined;
+      return {
+        id,
+        label,
+        type,
+        ...(placeholder ? { placeholder } : {}),
+        required,
+        ...(options ? { options } : {})
+      };
+    })
+    .filter(Boolean);
+};
+
 // ============================================================
 // GET ALL EXAMS
 // ============================================================
 router.get('/', async (req, res) => {
   try {
+    await ensureExamColumns();
     const [exams] = await pool.execute(`
       SELECT e.*,
              COALESCE(q.question_count, 0) AS question_count,
@@ -188,9 +244,14 @@ router.get('/', async (req, res) => {
       ORDER BY e.created_at DESC
     `);
 
+    const normalizedExams = exams.map(exam => ({
+      ...exam,
+      registrationFields: parseRegistrationFields(exam.registration_fields)
+    }));
+
     res.json({
       success: true,
-      data: exams
+      data: normalizedExams
     });
   } catch (error) {
     console.error('Get exams error:', error);
@@ -223,6 +284,7 @@ router.get('/code/:code', async (req, res) => {
       return res.status(404).json({ error: 'Exam not found or not active' });
     }
 
+    await ensureExamColumns();
     await ensureQuestionColumns();
 
     // Get questions for this exam
@@ -243,6 +305,7 @@ router.get('/code/:code', async (req, res) => {
 
     const exam = exams[0];
     exam.questions = parsedQuestions;
+    exam.registrationFields = parseRegistrationFields(exam.registration_fields);
 
     examCache.set(cacheKey, { timestamp: Date.now(), data: exam });
     examCache.set(`id_${exam.id}`, { timestamp: Date.now(), data: exam });
@@ -282,6 +345,7 @@ router.get('/:id', async (req, res) => {
       return res.status(404).json({ error: 'Exam not found' });
     }
 
+    await ensureExamColumns();
     await ensureQuestionColumns();
 
     // Get questions for this exam
@@ -302,6 +366,7 @@ router.get('/:id', async (req, res) => {
 
     const exam = exams[0];
     exam.questions = parsedQuestions;
+    exam.registrationFields = parseRegistrationFields(exam.registration_fields);
 
     examCache.set(cacheKey, { timestamp: Date.now(), data: exam });
     if (exam.code) {
@@ -323,9 +388,11 @@ router.get('/:id', async (req, res) => {
 // ============================================================
 router.post('/', async (req, res) => {
   try {
-    const { name, settings, startDateTime, endDateTime } = req.body;
+    await ensureExamColumns();
+    const { name, settings, startDateTime, endDateTime, registrationFields } = req.body;
     const normalizedStartDateTime = toMySqlDateTime(startDateTime);
     const normalizedEndDateTime = toMySqlDateTime(endDateTime);
+    const normalizedRegistrationFields = normalizeRegistrationFieldsInput(registrationFields);
 
     if (!name || !settings) {
       return res.status(400).json({ error: 'Name and settings required' });
@@ -338,9 +405,9 @@ router.post('/', async (req, res) => {
       `INSERT INTO exams (
         id, name, code, duration, marks_per_question, negative_marks,
         show_result, random_order, fullscreen_mode, tab_switch_detection,
-        max_tab_switches, navigation_panel, question_timer,
+        max_tab_switches, navigation_panel, question_timer, registration_fields,
         start_date_time, end_date_time, is_active
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
       [
         id, name, code,
         settings.duration || 60,
@@ -353,6 +420,7 @@ router.post('/', async (req, res) => {
         settings.maxTabSwitches || 0,
         settings.navigationPanel ? 1 : 0,
         settings.questionTimer || 0,
+        normalizedRegistrationFields.length > 0 ? JSON.stringify(normalizedRegistrationFields) : null,
         normalizedStartDateTime,
         normalizedEndDateTime
       ]
@@ -365,6 +433,7 @@ router.post('/', async (req, res) => {
         name,
         code,
         ...settings,
+        registrationFields: normalizedRegistrationFields,
         startDateTime: normalizedStartDateTime,
         endDateTime: normalizedEndDateTime
       },
@@ -381,10 +450,15 @@ router.post('/', async (req, res) => {
 // ============================================================
 router.put('/:id', async (req, res) => {
   try {
+    await ensureExamColumns();
     const { id } = req.params;
-    const { name, settings } = req.body;
+    const { name, settings, registrationFields } = req.body;
     const normalizedStartDateTime = toMySqlDateTime(req.body.startDateTime);
     const normalizedEndDateTime = toMySqlDateTime(req.body.endDateTime);
+    const hasRegistrationFields = Array.isArray(registrationFields);
+    const normalizedRegistrationFields = hasRegistrationFields
+      ? normalizeRegistrationFieldsInput(registrationFields)
+      : null;
 
     if (!name || !settings) {
       return res.status(400).json({ error: 'Name and settings required' });
@@ -403,6 +477,7 @@ router.put('/:id', async (req, res) => {
         max_tab_switches = ?,
         navigation_panel = ?,
         question_timer = ?,
+        ${hasRegistrationFields ? 'registration_fields = ?,' : ''}
         start_date_time = ?,
         end_date_time = ?,
         updated_at = NOW()
@@ -419,6 +494,9 @@ router.put('/:id', async (req, res) => {
         settings.maxTabSwitches || 0,
         settings.navigationPanel ? 1 : 0,
         settings.questionTimer || 0,
+        ...(hasRegistrationFields
+          ? [normalizedRegistrationFields.length > 0 ? JSON.stringify(normalizedRegistrationFields) : null]
+          : []),
         normalizedStartDateTime,
         normalizedEndDateTime,
         id

@@ -32,6 +32,15 @@ async function ensureCandidateColumns() {
       `);
     }
 
+    if (!existingColumns.includes('custom_fields')) {
+      await pool.execute(`
+        ALTER TABLE candidates
+        ADD COLUMN custom_fields JSON DEFAULT NULL
+        COMMENT 'Custom registration and marks card fields'
+        AFTER section
+      `);
+    }
+
     if (!existingColumns.includes('device_type')) {
       await pool.execute(`
         ALTER TABLE candidates
@@ -65,6 +74,7 @@ router.post('/', async (req, res) => {
       usn,
       department,
       section,
+      customFields,
       deviceType,
       deviceName,
       deviceOs,
@@ -88,12 +98,13 @@ router.post('/', async (req, res) => {
 
     const id = generateUUID();
     const deviceInfoJson = deviceInfo ? (typeof deviceInfo === 'string' ? deviceInfo : JSON.stringify(deviceInfo)) : null;
+    const customFieldsJson = customFields ? (typeof customFields === 'string' ? customFields : JSON.stringify(customFields)) : null;
 
     await pool.execute(
       `INSERT INTO candidates (
-        id, exam_id, name, email, phone, college, usn, department, section,
+        id, exam_id, name, email, phone, college, usn, department, section, custom_fields,
         device_type, device_name, device_os, is_desktop_mode, device_info
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         examId,
@@ -104,6 +115,7 @@ router.post('/', async (req, res) => {
         usn,
         department,
         section || null,
+        customFieldsJson,
         deviceType || null,
         deviceName || null,
         deviceOs || null,
@@ -124,6 +136,7 @@ router.post('/', async (req, res) => {
         usn,
         department,
         section,
+        customFields: customFields || undefined,
         deviceType,
         deviceName,
         deviceOs,

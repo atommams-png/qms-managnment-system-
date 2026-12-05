@@ -94,8 +94,14 @@ export async function getExamAccessStatus(code: string): Promise<{ status: 'acti
   }
 }
 
-export async function createExam(name: string, settings: Exam['settings'], startDateTime?: string, endDateTime?: string): Promise<Exam | null> {
-  return await api.createExam(name, settings, startDateTime, endDateTime);
+export async function createExam(
+  name: string,
+  settings: Exam['settings'],
+  startDateTime?: string,
+  endDateTime?: string,
+  registrationFields?: Exam['registrationFields']
+): Promise<Exam | null> {
+  return await api.createExam(name, settings, startDateTime, endDateTime, registrationFields);
 }
 
 export async function updateExam(exam: Exam): Promise<boolean> {

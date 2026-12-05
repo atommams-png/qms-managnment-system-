@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { getAdminSession, getExam, updateExam } from '@/lib/store';
-import { ExamSettings } from '@/lib/types';
+import { ExamSettings, CustomRegistrationField } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -11,6 +11,7 @@ import { ArrowLeft } from 'lucide-react';
 import Header from '@/components/Header';
 import { toast } from 'sonner';
 import { getExamScheduleDateParts } from '@/lib/dateUtils';
+import { CustomRegistrationFieldsBuilder } from '@/components/CustomRegistrationFieldsBuilder';
 
 const EditExam = () => {
   const { id } = useParams<{ id: string }>();
@@ -18,6 +19,7 @@ const EditExam = () => {
   const scheduleRef = useRef<HTMLDivElement>(null);
   const [name, setName] = useState('');
   const [settings, setSettings] = useState<ExamSettings | null>(null);
+  const [registrationFields, setRegistrationFields] = useState<CustomRegistrationField[]>([]);
   const [startDate, setStartDate] = useState('');
   const [startTime, setStartTime] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -59,6 +61,7 @@ const EditExam = () => {
 
         setName(exam.name);
         setSettings(exam.settings);
+        setRegistrationFields(Array.isArray(exam.registrationFields) ? exam.registrationFields : []);
 
         if (exam.startDateTime) {
           const parts = getExamScheduleDateParts(exam.startDateTime);
@@ -166,10 +169,26 @@ const endDateTimeObj = new Date(`${endDate}T${endTime}:00`);
       return;
     }
 
+    const cleanedFields = registrationFields.map(f => ({
+      ...f,
+      label: f.label.trim(),
+      placeholder: f.placeholder?.trim() || '',
+      options: f.type === 'select' ? (f.options || []).map(o => o.trim()).filter(Boolean) : undefined
+    }));
+    if (cleanedFields.some(f => !f.label)) {
+      toast.error('Please enter a label for all custom registration fields');
+      return;
+    }
+    if (cleanedFields.some(f => f.type === 'select' && (!f.options || f.options.length === 0))) {
+      toast.error('Please provide at least one option for dropdown custom fields');
+      return;
+    }
+
     const updatedExam = {
       ...exam,
       name: name.trim(),
       settings,
+      registrationFields: cleanedFields,
       startDateTime,
       endDateTime,
     };
@@ -306,6 +325,11 @@ const endDateTimeObj = new Date(`${endDate}T${endTime}:00`);
               )}
             </CardContent>
           </Card>
+
+          <CustomRegistrationFieldsBuilder
+            fields={registrationFields}
+            onChange={setRegistrationFields}
+          />
 
           <div ref={scheduleRef} id="schedule" />
           <Card>

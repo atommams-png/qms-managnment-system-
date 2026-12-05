@@ -8,6 +8,9 @@ interface AudioAnswerRecorderProps {
   onAnswer: (audioBase64: string, durationSeconds: number) => void;
   onClear: () => void;
   disabled?: boolean;
+  maxAttempts?: number;
+  attemptCount?: number;
+  onAttemptStart?: (newCount: number) => void;
 }
 
 export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
@@ -15,9 +18,13 @@ export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
   existingAudio,
   onAnswer,
   onClear,
-  disabled = false
+  disabled = false,
+  maxAttempts,
+  attemptCount,
+  onAttemptStart
 }) => {
   const [isRecording, setIsRecording] = useState(false);
+  const [internalAttemptCount, setInternalAttemptCount] = useState(attemptCount ?? 0);
   const [timeLeft, setTimeLeft] = useState(maxDurationSeconds);
   const [recordedDuration, setRecordedDuration] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -49,6 +56,16 @@ export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
   useEffect(() => {
     setTimeLeft(maxDurationSeconds);
   }, [maxDurationSeconds]);
+
+  useEffect(() => {
+    if (attemptCount !== undefined) {
+      setInternalAttemptCount(attemptCount);
+    }
+  }, [attemptCount]);
+
+  const effectiveAttemptCount = attemptCount ?? internalAttemptCount;
+  const attemptsRemaining = maxAttempts !== undefined ? Math.max(0, maxAttempts - effectiveAttemptCount) : undefined;
+  const hasReachedAttemptLimit = Boolean(maxAttempts !== undefined && effectiveAttemptCount >= maxAttempts);
 
   // Load available microphone devices
   const refreshDevices = useCallback(async () => {
@@ -106,7 +123,12 @@ export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
     return `${m}:${s.toString().padStart(2, '0')}`;
   };
 
-  const startRecording = async () => {
+  const startRecording = async (skipAttemptCount = false) => {
+    if (disabled) return;
+    if (!skipAttemptCount && maxAttempts !== undefined && effectiveAttemptCount >= maxAttempts) {
+      setRecorderError(`Maximum ${maxAttempts} voice answer attempts reached.`);
+      return;
+    }
     try {
       setRecorderError(null);
       setAudioLevel(0);
@@ -289,6 +311,11 @@ export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
       recorder.start(200);
       setIsRecording(true);
       setTimeLeft(maxDurationSeconds);
+      if (!skipAttemptCount) {
+        const nextCount = effectiveAttemptCount + 1;
+        setInternalAttemptCount(nextCount);
+        onAttemptStart?.(nextCount);
+      }
 
       let remaining = maxDurationSeconds;
       timerIntervalRef.current = setInterval(() => {
@@ -347,6 +374,7 @@ export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
   };
 
   const handleReRecord = () => {
+    if (hasReachedAttemptLimit) return;
     if (audioPlayerRef.current) {
       audioPlayerRef.current.pause();
     }
@@ -371,16 +399,34 @@ export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
             <h4 className="text-sm font-semibold text-foreground">Spoken Voice Answer</h4>
             <p className="text-xs text-muted-foreground">
               Maximum response duration: {maxDurationSeconds} seconds
+              {maxAttempts !== undefined ? ` • Max attempts: ${maxAttempts}` : ''}
             </p>
           </div>
         </div>
 
-        {existingAudio && (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 self-start sm:self-auto">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            Answer Recorded
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {maxAttempts !== undefined && (
+            <span
+              className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold border ${
+                hasReachedAttemptLimit
+                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                  : attemptsRemaining === 1
+                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+              }`}
+            >
+              {hasReachedAttemptLimit
+                ? `Attempts: ${effectiveAttemptCount} / ${maxAttempts} (Limit Reached)`
+                : `Attempts: ${effectiveAttemptCount} / ${maxAttempts} (${attemptsRemaining} left)`}
+            </span>
+          )}
+          {existingAudio && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Answer Recorded
+            </span>
+          )}
+        </div>
       </div>
 
       {isHardwareMuted && (
@@ -461,11 +507,15 @@ export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
               variant="outline"
               size="sm"
               onClick={handleReRecord}
-              disabled={disabled}
-              className="h-9 px-3 text-xs gap-1.5 border-dashed hover:border-destructive hover:text-destructive w-full sm:w-auto"
+              disabled={disabled || hasReachedAttemptLimit}
+              className="h-9 px-3 text-xs gap-1.5 bg-white text-rose-600 border-rose-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300 focus:bg-white focus:text-rose-600 w-full sm:w-auto"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              Delete & Re-record
+              {hasReachedAttemptLimit
+                ? `Re-record Limit Reached (${effectiveAttemptCount}/${maxAttempts})`
+                : attemptsRemaining !== undefined
+                ? `Delete & Re-record (${attemptsRemaining} left)`
+                : 'Delete & Re-record'}
             </Button>
           </div>
 
@@ -543,7 +593,7 @@ export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
                   setSelectedDeviceId(newId);
                   localStorage.setItem('preferred_mic_id', newId);
                   stopRecording();
-                  setTimeout(() => startRecording(), 150);
+                  setTimeout(() => startRecording(true), 150);
                 }}
                 className="bg-transparent font-medium text-foreground outline-none text-xs cursor-pointer max-w-[220px] truncate"
               >
@@ -590,12 +640,14 @@ export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
 
           <Button
             type="button"
-            onClick={startRecording}
-            disabled={disabled}
+            onClick={() => startRecording()}
+            disabled={disabled || hasReachedAttemptLimit}
             className="h-10 px-6 gap-2 font-semibold shadow-sm cursor-pointer"
           >
             <Mic className="h-4 w-4" />
-            Start Voice Recording
+            {hasReachedAttemptLimit
+              ? `Recording Limit Reached (${effectiveAttemptCount}/${maxAttempts})`
+              : 'Start Voice Recording'}
           </Button>
         </div>
       )}

@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getAdminSession, createExam } from '@/lib/store';
-import { ExamSettings } from '@/lib/types';
+import { ExamSettings, CustomRegistrationField } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -10,6 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { ArrowLeft } from 'lucide-react';
 import Header from '@/components/Header';
 import { toast } from 'sonner';
+import { CustomRegistrationFieldsBuilder } from '@/components/CustomRegistrationFieldsBuilder';
 
 const CreateExam = () => {
   const navigate = useNavigate();
@@ -30,6 +31,7 @@ const CreateExam = () => {
   const [startTime, setStartTime] = useState('');
   const [endDate, setEndDate] = useState('');
   const [endTime, setEndTime] = useState('');
+  const [registrationFields, setRegistrationFields] = useState<CustomRegistrationField[]>([]);
   const today = new Date().toLocaleDateString('en-CA');
 
   const isValidDate = (value: string) => {
@@ -111,8 +113,23 @@ const CreateExam = () => {
       return;
     }
 
+    const cleanedFields = registrationFields.map(f => ({
+      ...f,
+      label: f.label.trim(),
+      placeholder: f.placeholder?.trim() || '',
+      options: f.type === 'select' ? (f.options || []).map(o => o.trim()).filter(Boolean) : undefined
+    }));
+    if (cleanedFields.some(f => !f.label)) {
+      toast.error('Please enter a label for all custom registration fields');
+      return;
+    }
+    if (cleanedFields.some(f => f.type === 'select' && (!f.options || f.options.length === 0))) {
+      toast.error('Please provide at least one option for dropdown custom fields');
+      return;
+    }
+
     try {
-      const exam = await createExam(name.trim(), settings, startDateTime, endDateTime);
+      const exam = await createExam(name.trim(), settings, startDateTime, endDateTime, cleanedFields);
       if (exam) {
         toast.success(`Exam created! Code: ${exam.code}`);
         navigate(`/admin/exam/${exam.id}`);
@@ -199,6 +216,11 @@ const CreateExam = () => {
               )}
             </CardContent>
           </Card>
+
+          <CustomRegistrationFieldsBuilder
+            fields={registrationFields}
+            onChange={setRegistrationFields}
+          />
 
           <Card>
             <CardHeader>

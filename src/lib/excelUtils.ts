@@ -322,13 +322,15 @@ export async function exportExamResultsToExcel(
   const questionPaperSheet = wb.addWorksheet('Question Paper');
 
   // Add consistent branded header to Results sheet
+  const customRegFields = Array.isArray(exam.registrationFields) ? exam.registrationFields : [];
+
   addBrandedSheetHeader(
     wb,
     resultsSheet,
     logoBuffer,
     'ATOM QMS - EXAM RESULTS',
     'Candidate Performance Report',
-    16
+    16 + customRegFields.length
   );
 
   // ============================================================
@@ -340,6 +342,7 @@ export async function exportExamResultsToExcel(
     'Contact',
     'College',
     'USN',
+    ...customRegFields.map(f => f.label),
     'Device & Mode',
     'Attempted',
     'Correct',
@@ -371,12 +374,22 @@ export async function exportExamResultsToExcel(
 
     const deviceDisplay = attempt?.deviceName || candidate?.deviceName || candidate?.deviceType || 'Laptop / Desktop';
 
+    const customFieldCells = customRegFields.map(rf => {
+      const val = candidate?.customFields?.[rf.id]?.value;
+      if (!val) return '';
+      if (typeof val === 'object' && 'fileName' in val) {
+        return `Uploaded: ${val.fileName}`;
+      }
+      return String(val);
+    });
+
     const row = resultsSheet.addRow([
       candidate?.name || 'Unknown',
       candidate?.email || '',
       candidate?.phone || '',
       candidate?.college || '',
       candidate?.usn || '',
+      ...customFieldCells,
       deviceDisplay,
       metrics?.attempted ?? result.totalQuestions - result.unanswered,
       metrics?.correct ?? result.correctAnswers,
@@ -397,29 +410,32 @@ export async function exportExamResultsToExcel(
       });
     }
 
+    const offset = customRegFields.length;
+
     // Center align numeric/status columns
-    row.getCell(6).alignment = { horizontal: 'center' };
-    row.getCell(7).alignment = { horizontal: 'center' };
-    row.getCell(8).alignment = { horizontal: 'center' };
-    row.getCell(9).alignment = { horizontal: 'center' };
-    row.getCell(10).alignment = { horizontal: 'center' };
-    row.getCell(11).alignment = { horizontal: 'center' };
-    row.getCell(12).alignment = { horizontal: 'center' };
-    row.getCell(13).alignment = { horizontal: 'center' };
+    row.getCell(6 + offset).alignment = { horizontal: 'center' };
+    row.getCell(7 + offset).alignment = { horizontal: 'center' };
+    row.getCell(8 + offset).alignment = { horizontal: 'center' };
+    row.getCell(9 + offset).alignment = { horizontal: 'center' };
+    row.getCell(10 + offset).alignment = { horizontal: 'center' };
+    row.getCell(11 + offset).alignment = { horizontal: 'center' };
+    row.getCell(12 + offset).alignment = { horizontal: 'center' };
+    row.getCell(13 + offset).alignment = { horizontal: 'center' };
 
     if (status === 'Limit Exceeded') {
-      row.getCell(13).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFE0E0' } };
-      row.getCell(13).font = { color: { argb: 'FFCC0000' }, bold: true };
+      row.getCell(13 + offset).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFE0E0' } };
+      row.getCell(13 + offset).font = { color: { argb: 'FFCC0000' }, bold: true };
     }
 
     if (deviceDisplay.toLowerCase().includes('desktop mode')) {
-      row.getCell(6).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF3CD' } };
-      row.getCell(6).font = { color: { argb: 'FF856404' }, bold: true };
+      row.getCell(6 + offset).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF3CD' } };
+      row.getCell(6 + offset).font = { color: { argb: 'FF856404' }, bold: true };
     }
   });
 
   resultsSheet.columns = [
     { width: 20 }, { width: 25 }, { width: 16 }, { width: 18 }, { width: 14 },
+    ...customRegFields.map(() => ({ width: 22 })),
     { width: 22 }, { width: 12 }, { width: 10 }, { width: 10 }, { width: 15 },
     { width: 12 }, { width: 10 }, { width: 16 }, { width: 20 },
     { width: 20 }, { width: 35 }

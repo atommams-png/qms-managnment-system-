@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { getAdminSession, getExam, getExams, getExamByCode, addQuestion, updateQuestion, deleteQuestion, getCandidates, deleteCandidate, getResults, getAttempts, autoSubmitExpiredAttempts, exportResultsCSV, gradeAttemptWithAI, overrideAttemptScore } from '@/lib/store';
-import { Exam, ExamResult, Candidate, ExamAttempt, QuestionType } from '@/lib/types';
+import { Exam, ExamResult, Candidate, ExamAttempt, QuestionType, CandidateCustomFieldFile, CustomRegistrationField } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -85,6 +85,7 @@ const ExamManage = () => {
   const [selectedCandidateForQAnalysis, setSelectedCandidateForQAnalysis] = useState<{ candidate: Candidate; attempt?: ExamAttempt; result?: ExamResult } | null>(null);
   const [candidateToDelete, setCandidateToDelete] = useState<Candidate | null>(null);
   const [isDeletingCandidate, setIsDeletingCandidate] = useState<boolean>(false);
+  const [previewCustomFile, setPreviewCustomFile] = useState<{ candidateName: string; fieldLabel: string; file: CandidateCustomFieldFile } | null>(null);
 
   // Export dialog states
   const [showExportDialog, setShowExportDialog] = useState<boolean>(false);
@@ -442,6 +443,19 @@ const ExamManage = () => {
         const department = (candidate.department || '').toLowerCase();
         const section = (candidate.section || '').toLowerCase();
 
+        const customFieldMatch = candidate.customFields
+          ? Object.values(candidate.customFields).some((entry) => {
+              if (!entry) return false;
+              if (typeof entry.value === 'string') {
+                return entry.value.toLowerCase().includes(searchTerm);
+              }
+              if (entry.value && typeof entry.value === 'object' && 'fileName' in entry.value) {
+                return String(entry.value.fileName || '').toLowerCase().includes(searchTerm);
+              }
+              return false;
+            })
+          : false;
+
         const matches =
           name.includes(searchTerm) ||
           email.includes(searchTerm) ||
@@ -449,7 +463,8 @@ const ExamManage = () => {
           phone.includes(searchTerm) ||
           college.includes(searchTerm) ||
           department.includes(searchTerm) ||
-          section.includes(searchTerm);
+          section.includes(searchTerm) ||
+          customFieldMatch;
 
         if (!matches) {
           return false;
@@ -458,6 +473,38 @@ const ExamManage = () => {
 
       return true;
     });
+  };
+
+  const isCustomFieldFile = (val: unknown): val is CandidateCustomFieldFile => {
+    return Boolean(val && typeof val === 'object' && 'dataUrl' in (val as any));
+  };
+
+  const getCandidateCustomFieldEntries = (candidate: Candidate) => {
+    const configured: CustomRegistrationField[] = Array.isArray(exam?.registrationFields) ? exam.registrationFields : [];
+    const stored = candidate.customFields || {};
+    const seen = new Set<string>();
+    const entries: { id: string; label: string; value?: string | CandidateCustomFieldFile }[] = [];
+
+    for (const field of configured) {
+      seen.add(field.id);
+      entries.push({
+        id: field.id,
+        label: field.label,
+        value: stored[field.id]?.value,
+      });
+    }
+
+    for (const [key, item] of Object.entries(stored)) {
+      if (!seen.has(key) && item) {
+        entries.push({
+          id: key,
+          label: item.label || key,
+          value: item.value,
+        });
+      }
+    }
+
+    return entries;
   };
 
   const getUniqueValues = (field: 'department' | 'college' | 'section') => {
@@ -2227,6 +2274,11 @@ const ExamManage = () => {
                                 <th className="px-4 py-3.5 font-bold text-emerald-950 text-left whitespace-nowrap">USN</th>
                                 <th className="px-4 py-3.5 font-bold text-emerald-950 text-left whitespace-nowrap">Dept</th>
                                 <th className="px-4 py-3.5 font-bold text-emerald-950 text-center whitespace-nowrap">Section</th>
+                                {(exam.registrationFields || []).map((rf) => (
+                                  <th key={rf.id} className="px-4 py-3.5 font-bold text-emerald-950 text-left whitespace-nowrap">
+                                    {rf.label}
+                                  </th>
+                                ))}
                                 <th className="px-4 py-3.5 font-bold text-emerald-950 text-center whitespace-nowrap">Device / Mode</th>
                                 <th className="px-4 py-3.5 font-bold text-emerald-950 text-center whitespace-nowrap">Attempted</th>
                                 <th className="px-4 py-3.5 font-bold text-emerald-950 text-center whitespace-nowrap">Tab Switches</th>
@@ -2257,6 +2309,31 @@ const ExamManage = () => {
                                     <td className="px-4 py-3.5 text-gray-700 font-mono text-xs whitespace-nowrap">{c.usn}</td>
                                     <td className="px-4 py-3.5 text-gray-700 whitespace-nowrap">{c.department}</td>
                                     <td className="px-4 py-3.5 text-gray-700 whitespace-nowrap text-center">{c.section || '-'}</td>
+                                    {(exam.registrationFields || []).map((rf) => {
+                                      const val = c.customFields?.[rf.id]?.value;
+                                      if (isCustomFieldFile(val)) {
+                                        return (
+                                          <td key={rf.id} className="px-4 py-3.5 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                                            <Button
+                                              type="button"
+                                              size="sm"
+                                              variant="outline"
+                                              onClick={() => setPreviewCustomFile({ candidateName: c.name, fieldLabel: rf.label, file: val })}
+                                              className="h-6 px-2 text-[11px] font-semibold bg-white text-[#008037] border-emerald-300 hover:bg-emerald-50 hover:text-emerald-900 focus:bg-white focus:text-[#008037] gap-1"
+                                            >
+                                              <Eye className="h-3 w-3" />
+                                              <span>View</span>
+                                            </Button>
+                                          </td>
+                                        );
+                                      }
+                                      const strVal = typeof val === 'string' && val.trim() ? val : '-';
+                                      return (
+                                        <td key={rf.id} className="px-4 py-3.5 text-gray-700 max-w-[180px] truncate text-xs" title={strVal}>
+                                          {strVal}
+                                        </td>
+                                      );
+                                    })}
                                     <td className="px-4 py-3.5 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                                       <DeviceBadge
                                         deviceLabel={attempt?.deviceName || c.deviceName}
@@ -2466,6 +2543,37 @@ const ExamManage = () => {
                                 </span>
                               </div>
                             </div>
+
+                            {/* Custom Registration & Marks Card Fields */}
+                            {(() => {
+                              const customEntries = getCandidateCustomFieldEntries(c);
+                              if (customEntries.length === 0) return null;
+                              return (
+                                <div className="pt-1.5 border-t border-green-100 grid grid-cols-2 gap-1.5 text-xs">
+                                  {customEntries.map((entry) => (
+                                    <div key={entry.id} className="min-w-0">
+                                      <span className="text-[10px] font-semibold text-green-700 block truncate" title={entry.label}>
+                                        {entry.label}
+                                      </span>
+                                      {isCustomFieldFile(entry.value) ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => setPreviewCustomFile({ candidateName: c.name, fieldLabel: entry.label, file: entry.value as CandidateCustomFieldFile })}
+                                          className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-[#008037] hover:underline cursor-pointer"
+                                        >
+                                          <FileText className="h-3 w-3 shrink-0" />
+                                          <span className="truncate max-w-[110px]">{entry.value.fileName}</span>
+                                        </button>
+                                      ) : (
+                                        <span className="text-xs text-gray-700 truncate block" title={typeof entry.value === 'string' && entry.value ? entry.value : '-'}>
+                                          {typeof entry.value === 'string' && entry.value ? entry.value : '-'}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              );
+                            })()}
 
                             {/* Line 4: Section-wise Scores */}
                             <div className="pt-1 border-t border-green-100 flex items-baseline gap-1 text-xs">
@@ -3040,24 +3148,22 @@ const ExamManage = () => {
               </div>
               <div className="flex items-center gap-2.5 ml-auto">
                 <Button
-                  variant="outline"
                   onClick={() => setShowPdfExportDialog(false)}
-                  className="text-xs h-9 px-4"
+                  className="bg-[#008037] hover:bg-black text-white font-bold text-xs shadow-sm gap-1.5 px-4 h-9"
                 >
                   Cancel
                 </Button>
                 <Button
-                  variant="outline"
                   onClick={() => handleExportAllStudentsZip(!pdfExportAll)}
                   disabled={isExportingZip || (pdfExportAll ? candidates.length === 0 : getFilteredCandidates().length === 0)}
-                  className="border-[#008037] text-[#008037] hover:bg-emerald-50 font-bold text-xs gap-1.5 px-4 h-9"
+                  className="bg-[#008037] hover:bg-black text-white font-bold text-xs shadow-sm gap-1.5 px-4 h-9"
                   title="Download individual Question-Wise Breakdown PDFs for each student in a ZIP archive"
                 >
                   <Archive className="h-4 w-4" /> {isExportingZip ? 'Creating ZIP...' : 'All Students PDF (ZIP)'}
                 </Button>
                 <Button
                   onClick={() => handleExportPdf(pdfIncludeResults === 'withResults', !pdfExportAll)}
-                  className="bg-[#008037] hover:bg-black text-white font-bold text-xs shadow-sm gap-1.5 px-5 h-9"
+                  className="bg-[#008037] hover:bg-black text-white font-bold text-xs shadow-sm gap-1.5 px-4 h-9"
                 >
                   <FileText className="h-4 w-4" /> Download PDF Report
                 </Button>
@@ -3178,6 +3284,41 @@ const ExamManage = () => {
                       </div>
                     )}
                   </div>
+
+                  {/* Custom Registration & Marks Card Details in Breakdown */}
+                  {(() => {
+                    const customEntries = getCandidateCustomFieldEntries(selectedCandidateForQAnalysis.candidate);
+                    if (customEntries.length === 0) return null;
+                    return (
+                      <div className="mt-3 pt-3 border-t border-gray-100 grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                        {customEntries.map((entry) => (
+                          <div key={entry.id} className="bg-emerald-50/60 border border-emerald-100 rounded-lg px-2.5 py-1.5 min-w-0">
+                            <span className="text-[10px] font-bold text-emerald-800 block truncate" title={entry.label}>
+                              {entry.label}
+                            </span>
+                            {isCustomFieldFile(entry.value) ? (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewCustomFile({
+                                  candidateName: selectedCandidateForQAnalysis.candidate.name,
+                                  fieldLabel: entry.label,
+                                  file: entry.value as CandidateCustomFieldFile
+                                })}
+                                className="mt-0.5 inline-flex items-center gap-1 text-xs font-semibold text-[#008037] hover:underline cursor-pointer"
+                              >
+                                <FileText className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate max-w-[160px]">{entry.value.fileName}</span>
+                              </button>
+                            ) : (
+                              <span className="text-xs text-gray-900 font-medium break-words">
+                                {typeof entry.value === 'string' && entry.value ? entry.value : '-'}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Question List */}
@@ -3528,7 +3669,7 @@ const ExamManage = () => {
                         toast.error('Failed to generate PDF: ' + (e?.message || 'Unknown error'), { id: toastId });
                       }
                     }}
-                    className="border-[#008037] text-[#008037] hover:bg-emerald-50 font-bold px-4 py-1.5 text-xs gap-1.5"
+                    className="bg-white border-[#008037] text-[#008037] hover:bg-emerald-50 hover:text-[#008037] focus:bg-white focus:text-[#008037] font-bold px-4 py-1.5 text-xs gap-1.5"
                   >
                     <Download className="h-3.5 w-3.5" /> Download PDF
                   </Button>
@@ -3541,6 +3682,56 @@ const ExamManage = () => {
                 </div>
               </>
             )}
+          </DialogContent>
+        </Dialog>
+
+        {/* Uploaded Marks Card / Document Preview Dialog */}
+        <Dialog open={!!previewCustomFile} onOpenChange={(open) => !open && setPreviewCustomFile(null)}>
+          <DialogContent className="max-w-3xl max-h-[90vh] flex flex-col">
+            <DialogHeader>
+              <DialogTitle>{previewCustomFile?.fieldLabel}</DialogTitle>
+              <DialogDescription>
+                {previewCustomFile?.candidateName} • {previewCustomFile?.file.fileName} (
+                {previewCustomFile ? `${(previewCustomFile.file.fileSize / 1024).toFixed(1)} KB` : ''})
+              </DialogDescription>
+            </DialogHeader>
+            {previewCustomFile && (
+              <div className="flex-1 min-h-0 overflow-auto rounded-lg border bg-slate-50 p-3 flex items-center justify-center">
+                {previewCustomFile.file.fileType.startsWith('image/') ? (
+                  <img
+                    src={previewCustomFile.file.dataUrl}
+                    alt={previewCustomFile.file.fileName}
+                    className="max-h-[65vh] w-auto object-contain rounded"
+                  />
+                ) : (
+                  <iframe
+                    src={previewCustomFile.file.dataUrl}
+                    title={previewCustomFile.file.fileName}
+                    className="w-full h-[65vh] rounded border bg-white"
+                  />
+                )}
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-2">
+              {previewCustomFile && (
+                <a
+                  href={previewCustomFile.file.dataUrl}
+                  download={previewCustomFile.file.fileName}
+                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[#008037] text-white hover:bg-black text-xs font-bold"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download File
+                </a>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setPreviewCustomFile(null)}
+                className="h-9 px-4 text-xs bg-white text-gray-800 border-gray-300 hover:bg-gray-100 focus:bg-white focus:text-gray-800"
+              >
+                Close
+              </Button>
+            </div>
           </DialogContent>
         </Dialog>
 

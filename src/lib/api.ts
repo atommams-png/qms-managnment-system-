@@ -54,6 +54,12 @@ function toQuestion(question: any) {
 }
 
 function toExam(exam: any) {
+  let rawRegFields = exam.registrationFields ?? exam.registration_fields;
+  if (typeof rawRegFields === 'string') {
+    try { rawRegFields = JSON.parse(rawRegFields); } catch { rawRegFields = []; }
+  }
+  const registrationFields = Array.isArray(rawRegFields) ? rawRegFields : [];
+
   return {
     id: exam.id,
     name: exam.name,
@@ -70,6 +76,7 @@ function toExam(exam: any) {
       navigationPanel: Boolean(exam.navigationPanel ?? exam.navigation_panel),
       questionTimer: exam.questionTimer ?? exam.question_timer ?? 0
     },
+    registrationFields,
     questions: Array.isArray(exam.questions) ? exam.questions.map(toQuestion) : [],
     createdAt: exam.createdAt ?? exam.created_at,
     isActive: Boolean(exam.isActive ?? exam.is_active),
@@ -86,6 +93,10 @@ function toCandidate(candidate: any) {
   if (typeof parsedDeviceInfo === 'string') {
     try { parsedDeviceInfo = JSON.parse(parsedDeviceInfo); } catch {}
   }
+  let parsedCustomFields = candidate.customFields ?? candidate.custom_fields;
+  if (typeof parsedCustomFields === 'string') {
+    try { parsedCustomFields = JSON.parse(parsedCustomFields); } catch { parsedCustomFields = undefined; }
+  }
 
   return {
     id: candidate.id,
@@ -97,6 +108,7 @@ function toCandidate(candidate: any) {
     usn: candidate.usn,
     department: candidate.department,
     section: candidate.section,
+    customFields: parsedCustomFields && typeof parsedCustomFields === 'object' ? parsedCustomFields : undefined,
     deviceType: candidate.deviceType ?? candidate.device_type,
     deviceName: candidate.deviceName ?? candidate.device_name,
     deviceOs: candidate.deviceOs ?? candidate.device_os,
@@ -236,12 +248,18 @@ export async function getExamByCode(code: string) {
   }
 }
 
-export async function createExam(name: string, settings: any, startDateTime?: string, endDateTime?: string) {
+export async function createExam(
+  name: string,
+  settings: any,
+  startDateTime?: string,
+  endDateTime?: string,
+  registrationFields?: any[]
+) {
   try {
     const res = await fetch(`${API_URL}/exams`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, settings, startDateTime, endDateTime })
+      body: JSON.stringify({ name, settings, startDateTime, endDateTime, registrationFields })
     });
     const data = await res.json();
     return data.data ? toExam(data.data) : null;
@@ -270,6 +288,7 @@ export async function updateExam(exam: any) {
           navigationPanel: exam.settings?.navigationPanel,
           questionTimer: exam.settings?.questionTimer
         },
+        registrationFields: Array.isArray(exam.registrationFields) ? exam.registrationFields : [],
         startDateTime: exam.startDateTime,
         endDateTime: exam.endDateTime
       })
@@ -426,6 +445,7 @@ export async function registerCandidate(data: {
   usn: string;
   department: string;
   section?: string;
+  customFields?: Record<string, any>;
   deviceType?: string;
   deviceName?: string;
   deviceOs?: string;

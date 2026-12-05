@@ -51,6 +51,17 @@ const TakeExam = () => {
   // Local storage backup key for crash/reload resilience
   const storageKey = candidateId && examId ? `exam_progress_${examId}_${candidateId}` : '';
 
+  const sanitizeAnswerForApi = (a: CandidateAnswer, includeTime = false) => ({
+    questionId: a.questionId,
+    selectedAnswer: a.selectedAnswer,
+    ...(includeTime ? { timeSpentSeconds: Math.max(0, Math.round(questionTimesRef.current[a.questionId] || 0)) } : {}),
+    ...(a.audioAnswer ? { audioAnswer: a.audioAnswer } : {}),
+    ...(a.textAnswer !== undefined && a.textAnswer !== null ? { textAnswer: a.textAnswer } : {}),
+    ...(a.audioDurationSeconds !== undefined ? { audioDurationSeconds: a.audioDurationSeconds } : {}),
+    ...(a.audioListenCount !== undefined ? { audioListenCount: a.audioListenCount } : {}),
+    ...(a.audioAttemptCount !== undefined ? { audioAttemptCount: a.audioAttemptCount } : {}),
+  });
+
   const handleSubmit = useCallback(async (forcedTabSwitches?: number) => {
     if (submitted) return;
     setSubmitted(true);
@@ -67,14 +78,7 @@ const TakeExam = () => {
 
     try {
       // Sanitize answers to only include safe, serializable fields
-      const answersWithTime = answers.map(a => ({
-        questionId: a.questionId,
-        selectedAnswer: a.selectedAnswer,
-        timeSpentSeconds: Math.max(0, Math.round(questionTimesRef.current[a.questionId] || 0)),
-        ...(a.audioAnswer ? { audioAnswer: a.audioAnswer } : {}),
-        ...(a.textAnswer !== undefined && a.textAnswer !== null ? { textAnswer: a.textAnswer } : {}),
-        ...(a.audioDurationSeconds !== undefined ? { audioDurationSeconds: a.audioDurationSeconds } : {})
-      }));
+      const answersWithTime = answers.map(a => sanitizeAnswerForApi(a, true));
 
       // Quick debug: log answers shape to catch any accidental DOM / event objects
       // (remove this log after debugging in development)
@@ -224,7 +228,9 @@ const TakeExam = () => {
                       selectedAnswer: match.selectedAnswer ?? null,
                       audioAnswer: match.audioAnswer,
                       textAnswer: match.textAnswer,
-                      audioDurationSeconds: match.audioDurationSeconds
+                      audioDurationSeconds: match.audioDurationSeconds,
+                      audioListenCount: match.audioListenCount,
+                      audioAttemptCount: match.audioAttemptCount
                     }
                     : ans;
                 });
@@ -243,7 +249,9 @@ const TakeExam = () => {
                 selectedAnswer: match.selectedAnswer ?? null,
                 audioAnswer: match.audioAnswer,
                 textAnswer: match.textAnswer,
-                audioDurationSeconds: match.audioDurationSeconds
+                audioDurationSeconds: match.audioDurationSeconds,
+                audioListenCount: match.audioListenCount ?? ans.audioListenCount,
+                audioAttemptCount: match.audioAttemptCount ?? ans.audioAttemptCount
               }
               : ans;
           });
@@ -329,13 +337,7 @@ const TakeExam = () => {
               id: attemptRef.current.id,
               candidateId: candidateId || '',
               examId: examId || '',
-              answers: answers.map(a => ({
-                questionId: a.questionId,
-                selectedAnswer: a.selectedAnswer,
-                ...(a.audioAnswer ? { audioAnswer: a.audioAnswer } : {}),
-                ...(a.textAnswer !== undefined && a.textAnswer !== null ? { textAnswer: a.textAnswer } : {}),
-                ...(a.audioDurationSeconds !== undefined ? { audioDurationSeconds: a.audioDurationSeconds } : {})
-              })),
+              answers: answers.map(a => sanitizeAnswerForApi(a)),
               tabSwitches: next,
               isSubmitted: false
             } as any).catch(() => { });
@@ -509,13 +511,7 @@ const TakeExam = () => {
 
     autoSaveTimerRef.current = setTimeout(async () => {
       try {
-        const sanitized = updatedAnswers.map(a => ({
-          questionId: a.questionId,
-          selectedAnswer: a.selectedAnswer,
-          ...(a.audioAnswer ? { audioAnswer: a.audioAnswer } : {}),
-          ...(a.textAnswer !== undefined && a.textAnswer !== null ? { textAnswer: a.textAnswer } : {}),
-          ...(a.audioDurationSeconds !== undefined ? { audioDurationSeconds: a.audioDurationSeconds } : {})
-        }));
+        const sanitized = updatedAnswers.map(a => sanitizeAnswerForApi(a));
 
         const ok = await updateAttempt({
           id: attemptRef.current!.id,
@@ -543,13 +539,7 @@ const TakeExam = () => {
     const intervalTime = 25000 + Math.floor(Math.random() * 10000);
     const syncInterval = setInterval(() => {
       if (answers.length > 0 && attemptRef.current?.id) {
-        const sanitized = answers.map(a => ({
-          questionId: a.questionId,
-          selectedAnswer: a.selectedAnswer,
-          ...(a.audioAnswer ? { audioAnswer: a.audioAnswer } : {}),
-          ...(a.textAnswer !== undefined && a.textAnswer !== null ? { textAnswer: a.textAnswer } : {}),
-          ...(a.audioDurationSeconds !== undefined ? { audioDurationSeconds: a.audioDurationSeconds } : {})
-        }));
+        const sanitized = answers.map(a => sanitizeAnswerForApi(a));
         updateAttempt({
           id: attemptRef.current.id,
           candidateId: candidateId || '',
@@ -598,13 +588,9 @@ const TakeExam = () => {
     });
   };
 
-  const clearAnswer = () => {
+  const updateAnswerByQuestionId = (questionId: string, updater: (a: CandidateAnswer) => CandidateAnswer) => {
     setAnswers(prev => {
-      const updated = prev.map((a, i) =>
-        i === currentQ
-          ? { ...a, selectedAnswer: null, audioAnswer: undefined, textAnswer: undefined, audioDurationSeconds: undefined }
-          : a
-      );
+      const updated = prev.map(a => (a.questionId === questionId ? updater(a) : a));
       if (storageKey) {
         try {
           localStorage.setItem(storageKey, JSON.stringify(updated));
@@ -615,26 +601,39 @@ const TakeExam = () => {
     });
   };
 
-  const handleAudioAnswer = (audioBase64: string, durationSeconds: number) => {
-    setAnswers(prev => {
-      const updated = prev.map((a, i) =>
-        i === currentQ
-          ? {
-            ...a,
-            selectedAnswer: audioBase64 ? 0 : null,
-            audioAnswer: audioBase64,
-            audioDurationSeconds: durationSeconds
-          }
-          : a
-      );
-      if (storageKey) {
-        try {
-          localStorage.setItem(storageKey, JSON.stringify(updated));
-        } catch { }
-      }
-      triggerAutoSave(updated);
-      return updated;
-    });
+  const clearAnswer = (questionId?: string) => {
+    const targetId = questionId || questions[currentQ]?.id;
+    if (!targetId) return;
+    updateAnswerByQuestionId(targetId, a => ({
+      ...a,
+      selectedAnswer: null,
+      audioAnswer: undefined,
+      textAnswer: undefined,
+      audioDurationSeconds: undefined
+    }));
+  };
+
+  const handleAudioAnswer = (questionId: string, audioBase64: string, durationSeconds: number) => {
+    updateAnswerByQuestionId(questionId, a => ({
+      ...a,
+      selectedAnswer: audioBase64 ? 0 : null,
+      audioAnswer: audioBase64,
+      audioDurationSeconds: durationSeconds
+    }));
+  };
+
+  const handleAudioListenCountChange = (questionId: string, newCount: number) => {
+    updateAnswerByQuestionId(questionId, a => ({
+      ...a,
+      audioListenCount: newCount
+    }));
+  };
+
+  const handleAudioAttemptStart = (questionId: string, newCount: number) => {
+    updateAnswerByQuestionId(questionId, a => ({
+      ...a,
+      audioAttemptCount: newCount
+    }));
   };
 
   const handleTextAnswer = (text: string) => {
@@ -890,17 +889,28 @@ const TakeExam = () => {
               )}
               {/* Audio Prompt Player for audio-text and audio-audio */}
               {(q.type === 'audio-text' || q.type === 'audio-audio') && q.audioUrl && (
-                <QuestionAudioPlayer src={q.audioUrl} title="Question Audio Prompt" />
+                <QuestionAudioPlayer
+                  key={`audio-prompt-${q.id}`}
+                  src={q.audioUrl}
+                  title="Question Audio Prompt"
+                  maxListens={3}
+                  listenCount={answers[currentQ]?.audioListenCount ?? 0}
+                  onListenCountChange={(count) => handleAudioListenCountChange(q.id, count)}
+                />
               )}
 
               {/* Spoken Voice Answer Recorder for text-audio and audio-audio */}
               {(q.type === 'text-audio' || q.type === 'audio-audio') && (
                 <AudioAnswerRecorder
+                  key={`audio-answer-${q.id}`}
                   maxDurationSeconds={q.maxDuration || 60}
                   existingAudio={answers[currentQ]?.audioAnswer}
-                  onAnswer={handleAudioAnswer}
-                  onClear={clearAnswer}
+                  onAnswer={(audioBase64, durationSeconds) => handleAudioAnswer(q.id, audioBase64, durationSeconds)}
+                  onClear={() => clearAnswer(q.id)}
                   disabled={submitted}
+                  maxAttempts={3}
+                  attemptCount={answers[currentQ]?.audioAttemptCount ?? 0}
+                  onAttemptStart={(count) => handleAudioAttemptStart(q.id, count)}
                 />
               )}
 
@@ -957,7 +967,7 @@ const TakeExam = () => {
                   <Button
                     type="button"
                     size="sm"
-                    onClick={clearAnswer}
+                    onClick={() => clearAnswer(q.id)}
                     className="text-xs !bg-[#008037] hover:!bg-rose-600 active:!bg-rose-700 !text-white font-semibold gap-1.5 h-8 px-3 rounded-lg shadow-sm transition-colors cursor-pointer"
                   >
                     <RotateCcw className="h-3.5 w-3.5 text-white" />
