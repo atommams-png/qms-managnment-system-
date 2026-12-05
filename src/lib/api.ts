@@ -484,6 +484,22 @@ export async function isDuplicateCandidate(examId: string, usn: string, departme
   }
 }
 
+export async function deleteCandidate(id: string): Promise<{ success: boolean; error?: string }> {
+  try {
+    const res = await fetch(`${API_URL}/candidates/${id}`, {
+      method: 'DELETE'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { success: false, error: data.error || 'Failed to delete student' };
+    }
+    return { success: Boolean(data.success ?? true) };
+  } catch (error: any) {
+    console.error('Delete candidate error:', error);
+    return { success: false, error: error?.message || 'Network error while deleting student' };
+  }
+}
+
 // ============================================================
 // EXAM ATTEMPTS
 // ============================================================

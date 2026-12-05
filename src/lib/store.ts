@@ -187,6 +187,10 @@ export async function isDuplicateCandidate(examId: string, usn: string, departme
   return await api.isDuplicateCandidate(examId, usn, department);
 }
 
+export async function deleteCandidate(id: string): Promise<{ success: boolean; error?: string }> {
+  return await api.deleteCandidate(id);
+}
+
 // ============================================================
 // EXAM ATTEMPTS - All operations use API
 // ============================================================

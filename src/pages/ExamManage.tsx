@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { getAdminSession, getExam, getExams, getExamByCode, addQuestion, updateQuestion, deleteQuestion, getCandidates, getResults, getAttempts, autoSubmitExpiredAttempts, exportResultsCSV, gradeAttemptWithAI, overrideAttemptScore } from '@/lib/store';
+import { getAdminSession, getExam, getExams, getExamByCode, addQuestion, updateQuestion, deleteQuestion, getCandidates, deleteCandidate, getResults, getAttempts, autoSubmitExpiredAttempts, exportResultsCSV, gradeAttemptWithAI, overrideAttemptScore } from '@/lib/store';
 import { Exam, ExamResult, Candidate, ExamAttempt, QuestionType } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -11,6 +11,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
 import { ArrowLeft, Plus, Trash2, Download, Copy, Edit, Settings, Upload, FileText, Eye, CheckCircle2, XCircle, MinusCircle, HelpCircle, Sparkles, LayoutGrid, Table as TableIcon, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, BarChart3, FileQuestion, RefreshCw, Activity, Search, X, Mic, Headphones, Volume2, Bot, Archive } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { toast } from 'sonner';
 import { ImageUploadInput } from '@/components/ImageUploadInput';
 import { AudioUploadInput } from '@/components/AudioUploadInput';
@@ -73,6 +83,8 @@ const ExamManage = () => {
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(24);
   const [selectedCandidateForQAnalysis, setSelectedCandidateForQAnalysis] = useState<{ candidate: Candidate; attempt?: ExamAttempt; result?: ExamResult } | null>(null);
+  const [candidateToDelete, setCandidateToDelete] = useState<Candidate | null>(null);
+  const [isDeletingCandidate, setIsDeletingCandidate] = useState<boolean>(false);
 
   // Export dialog states
   const [showExportDialog, setShowExportDialog] = useState<boolean>(false);
@@ -650,6 +662,41 @@ const ExamManage = () => {
     } catch (error) {
       console.error('Error deleting question:', error);
       toast.error('Failed to delete question');
+    }
+  };
+
+  const handleDeleteCandidate = async () => {
+    if (!candidateToDelete) return;
+    setIsDeletingCandidate(true);
+    try {
+      const res = await deleteCandidate(candidateToDelete.id);
+      if (!res.success) {
+        toast.error(res.error || 'Failed to delete student');
+        return;
+      }
+
+      const deletedId = candidateToDelete.id;
+      const remainingFilteredCount = getFilteredCandidates().filter(c => c.id !== deletedId).length;
+      const maxPage = Math.max(1, Math.ceil(remainingFilteredCount / pageSize));
+      if (currentPage > maxPage) {
+        setCurrentPage(maxPage);
+      }
+
+      setCandidates(prev => prev.filter(c => c.id !== deletedId));
+      setResults(prev => prev.filter(r => r.candidateId !== deletedId));
+      setAttempts(prev => prev.filter(a => a.candidateId !== deletedId));
+      if (selectedCandidateForQAnalysis?.candidate.id === deletedId) {
+        setSelectedCandidateForQAnalysis(null);
+      }
+
+      toast.success(`Deleted student "${candidateToDelete.name}" from results sheet`);
+      setCandidateToDelete(null);
+      await refresh(true);
+    } catch (error: any) {
+      console.error('Error deleting candidate:', error);
+      toast.error(error?.message || 'Failed to delete student');
+    } finally {
+      setIsDeletingCandidate(false);
     }
   };
 
@@ -2190,6 +2237,7 @@ const ExamManage = () => {
                                 <th className="px-4 py-3.5 font-bold text-emerald-950 text-center whitespace-nowrap">Wrong</th>
                                 <th className="px-4 py-3.5 font-bold text-emerald-950 text-center whitespace-nowrap">Score</th>
                                 <th className="px-4 py-3.5 font-bold text-emerald-950 text-center whitespace-nowrap">%</th>
+                                <th className="px-4 py-3.5 font-bold text-emerald-950 text-center whitespace-nowrap">Actions</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-emerald-100/70">
@@ -2293,6 +2341,19 @@ const ExamManage = () => {
                                       <Badge variant={result && result.percentage >= 50 ? 'default' : 'destructive'} className="font-extrabold text-xs">
                                         {result ? `${result.percentage}%` : 'N/A'}
                                       </Badge>
+                                    </td>
+                                    <td className="px-4 py-3.5 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon"
+                                        onClick={() => setCandidateToDelete(c)}
+                                        className="h-7 w-7 bg-white text-rose-600 hover:text-white hover:bg-rose-600 active:bg-rose-700 focus:bg-white focus:text-rose-600 border border-rose-200 hover:border-rose-600 shadow-xs transition-colors cursor-pointer"
+                                        title={`Delete ${c.name}`}
+                                        aria-label={`Delete ${c.name}`}
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </Button>
                                     </td>
                                   </tr>
                                 );
@@ -2445,16 +2506,30 @@ const ExamManage = () => {
                                   <span className="text-gray-400 text-[11px]">-</span>
                                 )}
                               </div>
-                              {attempt && (
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {attempt && (
+                                  <Button
+                                    size="sm"
+                                    onClick={() => setSelectedCandidateForQAnalysis({ candidate: c, attempt, result })}
+                                    className="h-5 px-1.5 text-[9px] font-bold text-white bg-[#008037] hover:bg-black border border-[#008037] shadow-xs gap-0.5 shrink-0 inline-flex items-center cursor-pointer transition-colors"
+                                  >
+                                    <Eye className="h-2.5 w-2.5 text-white" />
+                                    <span className="text-white font-bold">Details</span>
+                                  </Button>
+                                )}
                                 <Button
+                                  type="button"
                                   size="sm"
-                                  onClick={() => setSelectedCandidateForQAnalysis({ candidate: c, attempt, result })}
-                                  className="h-5 px-1.5 text-[9px] font-bold text-white bg-[#008037] hover:bg-black border border-[#008037] shadow-xs gap-0.5 shrink-0 inline-flex items-center cursor-pointer transition-colors"
+                                  variant="outline"
+                                  onClick={() => setCandidateToDelete(c)}
+                                  className="h-5 px-1.5 text-[9px] font-bold bg-white text-rose-600 hover:bg-rose-600 hover:text-white active:bg-rose-700 focus:bg-white focus:text-rose-600 border border-rose-200 hover:border-rose-600 shadow-xs gap-0.5 shrink-0 inline-flex items-center cursor-pointer transition-colors"
+                                  title={`Delete ${c.name}`}
+                                  aria-label={`Delete ${c.name}`}
                                 >
-                                  <Eye className="h-2.5 w-2.5 text-white" />
-                                  <span className="text-white font-bold">Details</span>
+                                  <Trash2 className="h-2.5 w-2.5" />
+                                  <span>Delete</span>
                                 </Button>
-                              )}
+                              </div>
                             </div>
                           </div>
                         );
@@ -3429,6 +3504,14 @@ const ExamManage = () => {
                 {/* Footer */}
                 <div className="bg-white border-t border-emerald-100 p-3 px-5 flex items-center justify-end gap-2 shrink-0">
                   <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setCandidateToDelete(selectedCandidateForQAnalysis.candidate)}
+                    className="mr-auto bg-white border-rose-300 text-rose-600 hover:bg-rose-600 hover:text-white active:bg-rose-700 focus:bg-white focus:text-rose-600 hover:border-rose-600 font-bold px-3 py-1.5 text-xs gap-1.5"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Delete Student
+                  </Button>
+                  <Button
                     variant="outline"
                     onClick={async () => {
                       if (!exam || !selectedCandidateForQAnalysis) return;
@@ -3460,6 +3543,45 @@ const ExamManage = () => {
             )}
           </DialogContent>
         </Dialog>
+
+        {/* Delete Student Confirmation Dialog */}
+        <AlertDialog
+          open={!!candidateToDelete}
+          onOpenChange={(open) => {
+            if (!open && !isDeletingCandidate) {
+              setCandidateToDelete(null);
+            }
+          }}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete Student from Results Sheet?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Are you sure you want to delete{' '}
+                <span className="font-semibold text-foreground">{candidateToDelete?.name}</span>
+                {candidateToDelete?.usn ? ` (${candidateToDelete.usn})` : ''}? This will permanently remove the student&apos;s registration, exam attempt, and result from this exam.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel
+                disabled={isDeletingCandidate}
+                className="bg-white text-gray-800 border-gray-300 hover:bg-gray-100 hover:text-gray-900"
+              >
+                Cancel
+              </AlertDialogCancel>
+              <AlertDialogAction
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleDeleteCandidate();
+                }}
+                disabled={isDeletingCandidate}
+                className="bg-rose-600 text-white hover:bg-rose-700 active:bg-rose-800 focus:bg-rose-700"
+              >
+                {isDeletingCandidate ? 'Deleting...' : 'Delete Student'}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </main>
     </div>
   );

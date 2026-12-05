@@ -192,18 +192,39 @@ router.get('/:id', async (req, res) => {
 // DELETE CANDIDATE (admin)
 // ============================================================
 router.delete('/:id', async (req, res) => {
+  let connection;
   try {
     const { id } = req.params;
 
-    await pool.execute('DELETE FROM candidates WHERE id = ?', [id]);
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    // Explicitly clean up dependent records so deletion succeeds even without FK cascades
+    await connection.execute('DELETE FROM exam_results WHERE candidate_id = ?', [id]);
+    await connection.execute('DELETE FROM exam_attempts WHERE candidate_id = ?', [id]);
+    const [result] = await connection.execute('DELETE FROM candidates WHERE id = ?', [id]);
+
+    if (result.affectedRows === 0) {
+      await connection.rollback();
+      return res.status(404).json({ error: 'Candidate not found' });
+    }
+
+    await connection.commit();
 
     res.json({
       success: true,
       message: 'Candidate deleted successfully'
     });
   } catch (error) {
+    if (connection) {
+      try {
+        await connection.rollback();
+      } catch {}
+    }
     console.error('Delete candidate error:', error);
     res.status(500).json({ error: error.message });
+  } finally {
+    if (connection) connection.release();
   }
 });
 
