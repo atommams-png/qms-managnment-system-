@@ -5,7 +5,7 @@ import { Exam } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Plus, LogOut, FileText, Users, Trophy, Copy, Trash2, Eye, EyeOff, BarChart3, Calendar, RefreshCw } from 'lucide-react';
+import { Plus, LogOut, FileText, Users, Trophy, Copy, Trash2, Eye, EyeOff, BarChart3, Calendar, RefreshCw, FileSpreadsheet } from 'lucide-react';
 import { toast } from 'sonner';
 import Header from '@/components/Header';
 import { parseExamScheduleDate, formatExamScheduleDateTime } from '@/lib/dateUtils';
@@ -174,6 +174,14 @@ const AdminDashboard = () => {
   return (
     <div className="min-h-screen pt-4 bg-background">
       <Header title="Admin Portal">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => navigate('/admin/tracker')}
+          className="bg-white text-[#008037] border-[#008037] hover:bg-emerald-50 hover:text-[#008037] focus:bg-white focus:text-[#008037] font-semibold"
+        >
+          <FileSpreadsheet className="mr-1.5 h-4 w-4" /> Activity Tracker
+        </Button>
         <Button onClick={() => navigate('/admin/create-exam')} size="sm">
           <Plus className="mr-1.5 h-4 w-4" /> New Exam
         </Button>

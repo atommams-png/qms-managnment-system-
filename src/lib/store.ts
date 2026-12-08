@@ -1,4 +1,4 @@
-import { Admin, Exam, Candidate, ExamAttempt, ExamResult, Question, CandidateAnswer } from './types';
+import { Admin, AdminTrackerData, Exam, Candidate, ExamAttempt, ExamResult, Question, CandidateAnswer } from './types';
 import * as api from './api';
 import { parseExamScheduleDate } from './dateUtils';
 
@@ -30,6 +30,10 @@ export function setAdminSession(adminId: string) {
 
 export function adminLogout() {
   sessionStorage.removeItem(SESSION_KEYS.ADMIN_SESSION);
+}
+
+export async function getAdminTrackerData(): Promise<AdminTrackerData> {
+  return await api.getAdminTrackerData();
 }
 
 // ============================================================

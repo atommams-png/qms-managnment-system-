@@ -172,3 +172,51 @@ export interface ExamResult {
   isDesktopMode?: boolean;
   deviceInfo?: any;
 }
+
+export interface TrackerExamSummary {
+  id: string;
+  name: string;
+  code: string;
+  duration: number;
+  marksPerQuestion: number;
+  negativeMarks: number;
+  isActive: boolean;
+  startDateTime?: string | null;
+  endDateTime?: string | null;
+  createdAt: string;
+  questionCount: number;
+}
+
+export interface TrackerStudentRecord {
+  candidateId: string;
+  examId: string;
+  examName: string;
+  examCode: string;
+  candidateName: string;
+  email: string;
+  phone: string;
+  college: string;
+  usn: string;
+  department: string;
+  section: string;
+  registeredAt: string;
+  attemptId: string | null;
+  startedAt: string | null;
+  submittedAt: string | null;
+  isSubmitted: boolean;
+  tabSwitches: number;
+  deviceName: string;
+  deviceType: string;
+  totalQuestions: number | null;
+  correctAnswers: number | null;
+  wrongAnswers: number | null;
+  unanswered: number | null;
+  totalMarks: number | null;
+  obtainedMarks: number | null;
+  percentage: number | null;
+}
+
+export interface AdminTrackerData {
+  exams: TrackerExamSummary[];
+  records: TrackerStudentRecord[];
+}

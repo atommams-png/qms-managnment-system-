@@ -9,6 +9,7 @@ import AdminLogin from "./pages/AdminLogin";
 import { initStore } from "./lib/store";
 
 const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
+const AdminTracker = lazy(() => import("./pages/AdminTracker"));
 const CreateExam = lazy(() => import("./pages/CreateExam"));
 const EditExam = lazy(() => import("./pages/EditExam"));
 const ExamManage = lazy(() => import("./pages/ExamManage"));
@@ -38,6 +39,7 @@ const App = () => (
             <Route path="/" element={<Landing />} />
             <Route path="/admin" element={<AdminLogin />} />
             <Route path="/admin/dashboard" element={<AdminDashboard />} />
+            <Route path="/admin/tracker" element={<AdminTracker />} />
             <Route path="/admin/create-exam" element={<CreateExam />} />
             <Route path="/admin/exam" element={<AdminDashboard />} />
             <Route path="/admin/exam/:id" element={<ExamManage />} />

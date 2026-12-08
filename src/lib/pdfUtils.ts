@@ -2,6 +2,14 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import JSZip from 'jszip';
 import { Exam, Candidate, ExamResult, ExamAttempt } from './types';
+import {
+  TrackerSummaryResult,
+  formatUtcTimestampLocal,
+  getRecordActivityDate,
+  getRecordDurationSeconds,
+  formatDurationSeconds,
+  formatDateDDMMYYYY,
+} from './trackerUtils';
 import { parseQuestionContent } from '@/components/FormattedQuestionText';
 
 // Helper: Format date/time
@@ -4251,4 +4259,281 @@ export async function exportAllStudentsBreakdownZip(
   window.URL.revokeObjectURL(url);
 
   return { count: candidates.length, filename: zipFilename };
+}
+
+/**
+ * Export complete Admin Exam & Student Activity Tracker as a branded landscape PDF report.
+ */
+export async function exportAdminTrackerPdf(
+  summary: TrackerSummaryResult,
+  fileRangeTag = 'All_Time'
+): Promise<void> {
+  const logoDataUrl = await getLogoDataUrl();
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth(); // 297mm
+  const pageHeight = doc.internal.pageSize.getHeight(); // 210mm
+  const margin = 12;
+
+  // Branded Header Banner
+  doc.setFillColor(0, 128, 55);
+  doc.rect(0, 0, pageWidth, 24, 'F');
+
+  if (logoDataUrl) {
+    try {
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(margin, 3.5, 34, 17, 2, 2, 'F');
+      doc.addImage(logoDataUrl, 'PNG', margin + 1.5, 4.5, 31, 15);
+    } catch {
+      // Non-fatal if logo image fails to draw
+    }
+  }
+
+  const titleX = logoDataUrl ? margin + 39 : margin;
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.text('ATOM QMS — ACTIVITY & EXAM TRACK RECORD', titleX, 11);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text(`Period: ${summary.rangeLabel}`, titleX, 17.5);
+  doc.text(`Generated: ${new Date().toLocaleString()}`, pageWidth - margin, 17.5, { align: 'right' });
+
+  let y = 30;
+
+  // Executive KPI Grid (2 rows of 5 cards)
+  const kpiCards = [
+    { label: 'Exams Conducted', value: `${summary.kpis.examsConducted} / ${summary.kpis.totalExams}` },
+    { label: 'Registered', value: String(summary.kpis.totalRegistered) },
+    { label: 'Attempted', value: String(summary.kpis.totalAttempted) },
+    { label: 'Submitted', value: String(summary.kpis.totalSubmitted) },
+    { label: 'In Progress', value: String(summary.kpis.inProgressOrPending) },
+    { label: 'Avg Score %', value: summary.kpis.avgPercentage !== null ? `${summary.kpis.avgPercentage}%` : 'N/A' },
+    { label: 'Pass Rate (>=50%)', value: summary.kpis.passRate !== null ? `${summary.kpis.passRate}%` : 'N/A' },
+    { label: 'Avg Time Taken', value: formatDurationSeconds(summary.kpis.avgTimeSeconds) },
+    { label: 'Tab Switches', value: String(summary.kpis.totalTabSwitches) },
+    { label: 'Tracked Days', value: String(summary.dailyRows.length) },
+  ];
+
+  const cardGap = 3;
+  const cardWidth = (pageWidth - margin * 2 - cardGap * 4) / 5;
+  const cardHeight = 14;
+
+  kpiCards.forEach((card, idx) => {
+    const rowIdx = Math.floor(idx / 5);
+    const colIdx = idx % 5;
+    const cx = margin + colIdx * (cardWidth + cardGap);
+    const cy = y + rowIdx * (cardHeight + 3);
+
+    doc.setFillColor(240, 253, 244);
+    doc.setDrawColor(167, 243, 208);
+    doc.roundedRect(cx, cy, cardWidth, cardHeight, 2, 2, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(6, 95, 70);
+    doc.text(card.label.toUpperCase(), cx + 3, cy + 5);
+
+    doc.setFontSize(11);
+    doc.setTextColor(17, 24, 39);
+    doc.text(card.value, cx + 3, cy + 11.2);
+  });
+
+  y += cardHeight * 2 + 10;
+
+  const addSectionHeading = (title: string) => {
+    if (y > pageHeight - 35) {
+      doc.addPage();
+      y = 14;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(0, 128, 55);
+    doc.text(title, margin, y);
+    y += 3;
+  };
+
+  const commonTableStyles = {
+    fontSize: 7.5,
+    cellPadding: 2,
+    lineColor: [209, 250, 229] as [number, number, number],
+    lineWidth: 0.2,
+  };
+  const commonHeadStyles = {
+    fillColor: [0, 128, 55] as [number, number, number],
+    textColor: [255, 255, 255] as [number, number, number],
+    fontStyle: 'bold' as const,
+    halign: 'center' as const,
+  };
+  const commonAltStyles = {
+    fillColor: [241, 248, 233] as [number, number, number],
+  };
+
+  // 1. Day-by-Day Tracker
+  addSectionHeading(`1. Day-by-Day Activity Breakdown (${summary.dailyRows.length} Days)`);
+  autoTable(doc, {
+    startY: y,
+    margin: { left: margin, right: margin, bottom: 14 },
+    head: [[
+      'Date', 'Day', 'Created', 'Conducted', 'Registered',
+      'Attempted', 'Submitted', 'Pending', 'Avg %', 'High %', 'Avg Time', 'Tab Sw.',
+    ]],
+    body: summary.dailyRows.map(d => [
+      d.displayDate,
+      d.dayName,
+      d.examsCreated,
+      d.examsConducted,
+      d.studentsRegistered,
+      d.attemptsStarted,
+      d.submissionsCompleted,
+      d.pendingCount,
+      d.avgPercentage !== null ? `${d.avgPercentage}%` : '-',
+      d.highestPercentage !== null ? `${d.highestPercentage}%` : '-',
+      formatDurationSeconds(d.avgTimeSeconds),
+      d.tabSwitches,
+    ]),
+    styles: { ...commonTableStyles, halign: 'center' },
+    headStyles: commonHeadStyles,
+    alternateRowStyles: commonAltStyles,
+  });
+  y = (doc as any).lastAutoTable.finalY + 8;
+
+  // 2. Week-by-Week Rollup
+  addSectionHeading(`2. Week-by-Week Rollup (${summary.weeklyRows.length} Weeks)`);
+  autoTable(doc, {
+    startY: y,
+    margin: { left: margin, right: margin, bottom: 14 },
+    head: [[
+      'Week Period', 'Created', 'Conducted', 'Registered', 'Attempted',
+      'Submitted', 'Pending', 'Avg %', 'High %', 'Pass %', 'Avg Time', 'Tab Sw.',
+    ]],
+    body: summary.weeklyRows.map(w => [
+      w.periodLabel,
+      w.examsCreated,
+      w.examsConducted,
+      w.studentsRegistered,
+      w.attemptsStarted,
+      w.submissionsCompleted,
+      w.pendingCount,
+      w.avgPercentage !== null ? `${w.avgPercentage}%` : '-',
+      w.highestPercentage !== null ? `${w.highestPercentage}%` : '-',
+      w.passRate !== null ? `${w.passRate}%` : '-',
+      formatDurationSeconds(w.avgTimeSeconds),
+      w.tabSwitches,
+    ]),
+    styles: { ...commonTableStyles, halign: 'center' },
+    headStyles: commonHeadStyles,
+    alternateRowStyles: commonAltStyles,
+  });
+  y = (doc as any).lastAutoTable.finalY + 8;
+
+  // 3. Month-by-Month Rollup
+  addSectionHeading(`3. Month-by-Month Rollup (${summary.monthlyRows.length} Months)`);
+  autoTable(doc, {
+    startY: y,
+    margin: { left: margin, right: margin, bottom: 14 },
+    head: [[
+      'Month', 'Created', 'Conducted', 'Registered', 'Attempted',
+      'Submitted', 'Pending', 'Avg %', 'High %', 'Pass %', 'Avg Time', 'Tab Sw.',
+    ]],
+    body: summary.monthlyRows.map(m => [
+      m.periodLabel,
+      m.examsCreated,
+      m.examsConducted,
+      m.studentsRegistered,
+      m.attemptsStarted,
+      m.submissionsCompleted,
+      m.pendingCount,
+      m.avgPercentage !== null ? `${m.avgPercentage}%` : '-',
+      m.highestPercentage !== null ? `${m.highestPercentage}%` : '-',
+      m.passRate !== null ? `${m.passRate}%` : '-',
+      formatDurationSeconds(m.avgTimeSeconds),
+      m.tabSwitches,
+    ]),
+    styles: { ...commonTableStyles, halign: 'center' },
+    headStyles: commonHeadStyles,
+    alternateRowStyles: commonAltStyles,
+  });
+  y = (doc as any).lastAutoTable.finalY + 8;
+
+  // 4. Exam-Wise Summary
+  addSectionHeading(`4. Exam-Wise Conduct & Performance (${summary.examRows.length} Exams)`);
+  autoTable(doc, {
+    startY: y,
+    margin: { left: margin, right: margin, bottom: 14 },
+    head: [[
+      '#', 'Exam Name', 'Code', 'Status', 'Qs', 'Reg.',
+      'Att.', 'Sub.', 'Avg %', 'High %', 'Passed', 'Avg Time',
+    ]],
+    body: summary.examRows.map((er, idx) => [
+      idx + 1,
+      er.exam.name,
+      er.exam.code,
+      er.status,
+      er.exam.questionCount,
+      er.registeredCount,
+      er.attemptedCount,
+      er.submittedCount,
+      er.avgPercentage !== null ? `${er.avgPercentage}%` : 'N/A',
+      er.highestPercentage !== null ? `${er.highestPercentage}%` : 'N/A',
+      er.passedCount,
+      formatDurationSeconds(er.avgTimeSeconds),
+    ]),
+    styles: { ...commonTableStyles, halign: 'center' },
+    columnStyles: { 1: { halign: 'left' } },
+    headStyles: commonHeadStyles,
+    alternateRowStyles: commonAltStyles,
+  });
+  y = (doc as any).lastAutoTable.finalY + 8;
+
+  // 5. Complete Student Track Record
+  addSectionHeading(`5. Complete Student Track Record (${summary.filteredRecords.length} Records)`);
+  autoTable(doc, {
+    startY: y,
+    margin: { left: margin, right: margin, bottom: 14 },
+    head: [[
+      '#', 'Date', 'Exam', 'Student Name', 'USN', 'College',
+      'Dept', 'Registered', 'Submitted', 'Time Taken', 'Status', 'Tab Sw.', 'Score', '%',
+    ]],
+    body: summary.filteredRecords.map((r, idx) => {
+      const actDate = getRecordActivityDate(r);
+      const statusLabel = r.isSubmitted ? 'Submitted' : r.attemptId ? 'In Progress' : 'Registered';
+      const scoreStr =
+        r.obtainedMarks !== null && r.totalMarks !== null ? `${r.obtainedMarks}/${r.totalMarks}` : 'N/A';
+
+      return [
+        idx + 1,
+        actDate ? formatDateDDMMYYYY(actDate) : '-',
+        `${r.examName} (${r.examCode})`,
+        r.candidateName,
+        r.usn,
+        r.college || '-',
+        r.department || '-',
+        formatUtcTimestampLocal(r.registeredAt),
+        r.submittedAt ? formatUtcTimestampLocal(r.submittedAt) : '-',
+        formatDurationSeconds(getRecordDurationSeconds(r)),
+        statusLabel,
+        r.tabSwitches ?? 0,
+        scoreStr,
+        r.percentage !== null ? `${r.percentage}%` : 'N/A',
+      ];
+    }),
+    styles: { fontSize: 6.8, cellPadding: 1.6, lineColor: [209, 250, 229], lineWidth: 0.2 },
+    headStyles: commonHeadStyles,
+    alternateRowStyles: commonAltStyles,
+  });
+
+  // Page Footer on all pages
+  const totalPages = doc.getNumberOfPages();
+  for (let i = 1; i <= totalPages; i++) {
+    doc.setPage(i);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Powered by ATOM QMS | Activity Track Record', margin, pageHeight - 6);
+    doc.text(`Page ${i} of ${totalPages}`, pageWidth - margin, pageHeight - 6, { align: 'right' });
+  }
+
+  const todayStamp = new Date().toISOString().slice(0, 10);
+  doc.save(`ATOM_QMS_Tracker_${fileRangeTag}_${todayStamp}.pdf`);
 }

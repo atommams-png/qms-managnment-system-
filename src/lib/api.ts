@@ -211,6 +211,20 @@ export function adminLogout() {
   sessionStorage.removeItem('exam_admin_session');
 }
 
+export async function getAdminTrackerData() {
+  try {
+    const res = await fetch(`${API_URL}/auth/tracker`);
+    const data = await res.json();
+    if (data.success && data.data) {
+      return data.data;
+    }
+    return { exams: [], records: [] };
+  } catch (error) {
+    console.error('Get admin tracker data error:', error);
+    return { exams: [], records: [] };
+  }
+}
+
 // ============================================================
 // EXAMS
 // ============================================================

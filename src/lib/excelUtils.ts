@@ -1,4 +1,6 @@
 import { Exam, Candidate, ExamResult, ExamAttempt } from './types';
+import { TrackerSummaryResult, PeriodRollupRow, formatUtcTimestampLocal, getRecordActivityDate, getRecordDurationSeconds, formatDurationSeconds, formatDateDDMMYYYY } from './trackerUtils';
+import { formatExamScheduleDateTime } from './dateUtils';
 import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 
@@ -1318,4 +1320,421 @@ int main() {
   XLSX.utils.book_append_sheet(wb, examplesSheet, ' Examples');
 
   XLSX.writeFile(wb, 'Questions_Template.xlsx');
+}
+
+/**
+ * Export complete Admin Exam & Student Activity Tracker to branded multi-sheet Excel workbook
+ */
+export async function exportAdminTrackerToExcel(
+  summary: TrackerSummaryResult,
+  fileRangeTag = 'All_Time'
+) {
+  const wb = new ExcelJS.Workbook();
+  const logoBuffer = await loadLogoImage();
+
+  const styleHeaderRow = (row: ExcelJS.Row) => {
+    row.eachCell((cell) => {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF008037' } };
+      cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    });
+    row.height = 24;
+  };
+
+  // ============================================================
+  // SHEET 1: EXECUTIVE SUMMARY
+  // ============================================================
+  const summarySheet = wb.addWorksheet('Executive Summary');
+  addBrandedSheetHeader(
+    wb,
+    summarySheet,
+    logoBuffer,
+    'ATOM QMS - ADMIN TRACK RECORD',
+    `Activity Summary (${summary.rangeLabel})`,
+    4
+  );
+
+  const metaHeader = summarySheet.addRow(['Metric', 'Value', 'Category', 'Notes']);
+  styleHeaderRow(metaHeader);
+
+  const summaryRows: [string, string | number, string, string][] = [
+    ['Tracking Period', summary.rangeLabel, 'Filter', `Generated on ${new Date().toLocaleString()}`],
+    ['Total Exams (Matching Filter)', summary.kpis.totalExams, 'Exams', 'All exams matching selected exam/search filter'],
+    ['Exams Conducted (With Activity)', summary.kpis.examsConducted, 'Exams', 'Distinct exams with candidate registration/attempt activity in period'],
+    ['Total Students Registered', summary.kpis.totalRegistered, 'Candidates', 'Candidates registered or active in period'],
+    ['Attempts Started', summary.kpis.totalAttempted, 'Attempts', 'Candidates who started the exam'],
+    ['Submissions Completed', summary.kpis.totalSubmitted, 'Submissions', 'Candidates who submitted the exam'],
+    ['In Progress / Not Submitted', summary.kpis.inProgressOrPending, 'Attempts', 'Started attempts pending submission'],
+    ['Average Score %', summary.kpis.avgPercentage !== null ? `${summary.kpis.avgPercentage}%` : 'N/A', 'Performance', 'Average percentage across submitted attempts'],
+    ['Pass Rate (>= 50%)', summary.kpis.passRate !== null ? `${summary.kpis.passRate}%` : 'N/A', 'Performance', 'Share of submissions scoring >= 50%'],
+    ['Average Completion Time', formatDurationSeconds(summary.kpis.avgTimeSeconds), 'Timing', 'Average time taken from start to submit'],
+    ['Total Tab Switches Logged', summary.kpis.totalTabSwitches, 'Proctoring', 'Total tab-switch warnings recorded in period'],
+  ];
+
+  summaryRows.forEach((entry, idx) => {
+    const r = summarySheet.addRow(entry);
+    if (idx % 2 === 0) {
+      r.eachCell((cell) => {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F8E9' } };
+      });
+    }
+    r.getCell(1).font = { bold: true };
+    r.getCell(2).font = { bold: true, color: { argb: 'FF008037' } };
+  });
+
+  summarySheet.columns = [
+    { width: 32 },
+    { width: 28 },
+    { width: 16 },
+    { width: 48 },
+  ];
+
+  // ============================================================
+  // SHEET 2: DAY-BY-DAY TRACKER
+  // ============================================================
+  const dailySheet = wb.addWorksheet('Day-by-Day Tracker');
+  addBrandedSheetHeader(
+    wb,
+    dailySheet,
+    logoBuffer,
+    'ATOM QMS - DAY-BY-DAY TRACKER',
+    `Daily Activity Breakdown (${summary.rangeLabel})`,
+    12
+  );
+
+  const dailyHeader = dailySheet.addRow([
+    'Date',
+    'Day',
+    'Exams Created',
+    'Exams Conducted',
+    'Students Registered',
+    'Attempts Started',
+    'Submissions Completed',
+    'Pending / In Progress',
+    'Avg Score %',
+    'Highest Score %',
+    'Avg Time Taken',
+    'Tab Switches',
+  ]);
+  styleHeaderRow(dailyHeader);
+
+  summary.dailyRows.forEach((d, idx) => {
+    const row = dailySheet.addRow([
+      d.displayDate,
+      d.dayName,
+      d.examsCreated,
+      d.examsConducted,
+      d.studentsRegistered,
+      d.attemptsStarted,
+      d.submissionsCompleted,
+      d.pendingCount,
+      d.avgPercentage !== null ? `${d.avgPercentage}%` : '-',
+      d.highestPercentage !== null ? `${d.highestPercentage}%` : '-',
+      formatDurationSeconds(d.avgTimeSeconds),
+      d.tabSwitches,
+    ]);
+
+    if (idx % 2 === 0) {
+      row.eachCell((cell) => {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F8E9' } };
+      });
+    }
+    for (let c = 1; c <= 12; c++) {
+      row.getCell(c).alignment = { horizontal: 'center' };
+    }
+  });
+
+  const totalsRow = dailySheet.addRow([
+    'TOTAL',
+    `${summary.dailyRows.length} Day(s)`,
+    summary.dailyRows.reduce((s, d) => s + d.examsCreated, 0),
+    summary.kpis.examsConducted,
+    summary.dailyRows.reduce((s, d) => s + d.studentsRegistered, 0),
+    summary.dailyRows.reduce((s, d) => s + d.attemptsStarted, 0),
+    summary.dailyRows.reduce((s, d) => s + d.submissionsCompleted, 0),
+    summary.dailyRows.reduce((s, d) => s + d.pendingCount, 0),
+    summary.kpis.avgPercentage !== null ? `${summary.kpis.avgPercentage}%` : '-',
+    '-',
+    formatDurationSeconds(summary.kpis.avgTimeSeconds),
+    summary.dailyRows.reduce((s, d) => s + d.tabSwitches, 0),
+  ]);
+  totalsRow.eachCell((cell) => {
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F5E9' } };
+    cell.font = { bold: true, color: { argb: 'FF008037' } };
+    cell.alignment = { horizontal: 'center' };
+  });
+
+  dailySheet.columns = [
+    { width: 14 }, { width: 10 }, { width: 15 }, { width: 16 },
+    { width: 19 }, { width: 17 }, { width: 21 }, { width: 20 },
+    { width: 14 }, { width: 16 }, { width: 16 }, { width: 14 },
+  ];
+
+  // ============================================================
+  // SHEETS 3 & 4: WEEK-BY-WEEK & MONTH-BY-MONTH ROLLUP
+  // ============================================================
+  const addPeriodRollupSheet = (
+    sheetName: string,
+    title: string,
+    subtitle: string,
+    periodColHeader: string,
+    rows: PeriodRollupRow[],
+    unitLabel: string
+  ) => {
+    const sheet = wb.addWorksheet(sheetName);
+    addBrandedSheetHeader(wb, sheet, logoBuffer, title, subtitle, 12);
+    const header = sheet.addRow([
+      periodColHeader,
+      'Exams Created',
+      'Exams Conducted',
+      'Students Registered',
+      'Attempts Started',
+      'Submissions Completed',
+      'Pending / In Progress',
+      'Avg Score %',
+      'Highest Score %',
+      'Pass Rate (>=50%)',
+      'Avg Time Taken',
+      'Tab Switches',
+    ]);
+    styleHeaderRow(header);
+
+    rows.forEach((p, idx) => {
+      const row = sheet.addRow([
+        p.periodLabel,
+        p.examsCreated,
+        p.examsConducted,
+        p.studentsRegistered,
+        p.attemptsStarted,
+        p.submissionsCompleted,
+        p.pendingCount,
+        p.avgPercentage !== null ? `${p.avgPercentage}%` : '-',
+        p.highestPercentage !== null ? `${p.highestPercentage}%` : '-',
+        p.passRate !== null ? `${p.passRate}%` : '-',
+        formatDurationSeconds(p.avgTimeSeconds),
+        p.tabSwitches,
+      ]);
+      if (idx % 2 === 0) {
+        row.eachCell((cell) => {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F8E9' } };
+        });
+      }
+      for (let c = 1; c <= 12; c++) {
+        row.getCell(c).alignment = { horizontal: 'center' };
+      }
+    });
+
+    const totalRow = sheet.addRow([
+      `TOTAL (${rows.length} ${unitLabel})`,
+      rows.reduce((s, r) => s + r.examsCreated, 0),
+      summary.kpis.examsConducted,
+      rows.reduce((s, r) => s + r.studentsRegistered, 0),
+      rows.reduce((s, r) => s + r.attemptsStarted, 0),
+      rows.reduce((s, r) => s + r.submissionsCompleted, 0),
+      rows.reduce((s, r) => s + r.pendingCount, 0),
+      summary.kpis.avgPercentage !== null ? `${summary.kpis.avgPercentage}%` : '-',
+      '-',
+      summary.kpis.passRate !== null ? `${summary.kpis.passRate}%` : '-',
+      formatDurationSeconds(summary.kpis.avgTimeSeconds),
+      rows.reduce((s, r) => s + r.tabSwitches, 0),
+    ]);
+    totalRow.eachCell((cell) => {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F5E9' } };
+      cell.font = { bold: true, color: { argb: 'FF008037' } };
+      cell.alignment = { horizontal: 'center' };
+    });
+
+    sheet.columns = [
+      { width: 24 }, { width: 15 }, { width: 16 }, { width: 19 },
+      { width: 17 }, { width: 21 }, { width: 20 }, { width: 14 },
+      { width: 16 }, { width: 18 }, { width: 16 }, { width: 14 },
+    ];
+  };
+
+  addPeriodRollupSheet(
+    'Week-by-Week Rollup',
+    'ATOM QMS - WEEKLY TRACKER',
+    `Weekly Activity Rollup (${summary.rangeLabel})`,
+    'Week Period',
+    summary.weeklyRows,
+    'Week(s)'
+  );
+
+  addPeriodRollupSheet(
+    'Month-by-Month Rollup',
+    'ATOM QMS - MONTHLY TRACKER',
+    `Monthly Activity Rollup (${summary.rangeLabel})`,
+    'Month',
+    summary.monthlyRows,
+    'Month(s)'
+  );
+
+  // ============================================================
+  // SHEET 5: EXAM-WISE SUMMARY
+  // ============================================================
+  const examsSheet = wb.addWorksheet('Exam-Wise Summary');
+  addBrandedSheetHeader(
+    wb,
+    examsSheet,
+    logoBuffer,
+    'ATOM QMS - EXAM-WISE TRACKER',
+    `Exam Conduct & Performance (${summary.rangeLabel})`,
+    18
+  );
+
+  const examsHeader = examsSheet.addRow([
+    'Sl No',
+    'Exam Name',
+    'Exam Code',
+    'Status',
+    'Questions',
+    'Duration (min)',
+    'Schedule Start',
+    'Schedule End',
+    'Created At',
+    'Registered',
+    'Attempted',
+    'Submitted',
+    'In Progress',
+    'Avg Score %',
+    'Highest %',
+    'Lowest %',
+    'Passed (>=50%)',
+    'Avg Time Taken',
+  ]);
+  styleHeaderRow(examsHeader);
+
+  summary.examRows.forEach((er, idx) => {
+    const row = examsSheet.addRow([
+      idx + 1,
+      er.exam.name,
+      er.exam.code,
+      er.status,
+      er.exam.questionCount,
+      er.exam.duration,
+      formatExamScheduleDateTime(er.exam.startDateTime),
+      formatExamScheduleDateTime(er.exam.endDateTime),
+      formatUtcTimestampLocal(er.exam.createdAt),
+      er.registeredCount,
+      er.attemptedCount,
+      er.submittedCount,
+      er.inProgressCount,
+      er.avgPercentage !== null ? `${er.avgPercentage}%` : 'N/A',
+      er.highestPercentage !== null ? `${er.highestPercentage}%` : 'N/A',
+      er.lowestPercentage !== null ? `${er.lowestPercentage}%` : 'N/A',
+      er.passedCount,
+      formatDurationSeconds(er.avgTimeSeconds),
+    ]);
+
+    if (idx % 2 === 0) {
+      row.eachCell((cell) => {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F8E9' } };
+      });
+    }
+    [1, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18].forEach((c) => {
+      row.getCell(c).alignment = { horizontal: 'center' };
+    });
+  });
+
+  examsSheet.columns = [
+    { width: 8 }, { width: 26 }, { width: 12 }, { width: 14 },
+    { width: 12 }, { width: 14 }, { width: 22 }, { width: 22 },
+    { width: 22 }, { width: 12 }, { width: 12 }, { width: 12 },
+    { width: 12 }, { width: 13 }, { width: 12 }, { width: 12 },
+    { width: 15 }, { width: 16 },
+  ];
+
+  // ============================================================
+  // SHEET 6: COMPLETE STUDENT TRACK RECORD
+  // ============================================================
+  const studentsSheet = wb.addWorksheet('Complete Student Track');
+  addBrandedSheetHeader(
+    wb,
+    studentsSheet,
+    logoBuffer,
+    'ATOM QMS - COMPLETE STUDENT TRACK RECORD',
+    `All Candidate Registrations, Attempts & Results (${summary.rangeLabel})`,
+    23
+  );
+
+  const studentsHeader = studentsSheet.addRow([
+    'Sl No',
+    'Activity Date',
+    'Exam Name',
+    'Exam Code',
+    'Student Name',
+    'USN',
+    'Email',
+    'Phone',
+    'College',
+    'Department',
+    'Section',
+    'Device',
+    'Registered At',
+    'Started At',
+    'Submitted At',
+    'Time Taken',
+    'Status',
+    'Tab Switches',
+    'Correct',
+    'Wrong',
+    'Unanswered',
+    'Score',
+    'Percentage',
+  ]);
+  styleHeaderRow(studentsHeader);
+
+  summary.filteredRecords.forEach((r, idx) => {
+    const actDate = getRecordActivityDate(r);
+    const statusLabel = r.isSubmitted ? 'Submitted' : r.attemptId ? 'In Progress' : 'Registered Only';
+    const scoreStr =
+      r.obtainedMarks !== null && r.totalMarks !== null ? `${r.obtainedMarks}/${r.totalMarks}` : 'N/A';
+
+    const row = studentsSheet.addRow([
+      idx + 1,
+      actDate ? formatDateDDMMYYYY(actDate) : '-',
+      r.examName,
+      r.examCode,
+      r.candidateName,
+      r.usn,
+      r.email,
+      r.phone || '-',
+      r.college || '-',
+      r.department || '-',
+      r.section || '-',
+      r.deviceName || r.deviceType || '-',
+      formatUtcTimestampLocal(r.registeredAt),
+      formatUtcTimestampLocal(r.startedAt),
+      formatUtcTimestampLocal(r.submittedAt),
+      formatDurationSeconds(getRecordDurationSeconds(r)),
+      statusLabel,
+      r.tabSwitches ?? 0,
+      r.correctAnswers ?? '-',
+      r.wrongAnswers ?? '-',
+      r.unanswered ?? '-',
+      scoreStr,
+      r.percentage !== null ? `${r.percentage}%` : 'N/A',
+    ]);
+
+    if (idx % 2 === 0) {
+      row.eachCell((cell) => {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F8E9' } };
+      });
+    }
+    [1, 2, 4, 11, 16, 17, 18, 19, 20, 21, 22, 23].forEach((c) => {
+      row.getCell(c).alignment = { horizontal: 'center' };
+    });
+  });
+
+  studentsSheet.columns = [
+    { width: 8 }, { width: 14 }, { width: 24 }, { width: 12 },
+    { width: 22 }, { width: 16 }, { width: 26 }, { width: 15 },
+    { width: 22 }, { width: 16 }, { width: 10 }, { width: 22 },
+    { width: 22 }, { width: 22 }, { width: 22 }, { width: 14 },
+    { width: 15 }, { width: 13 }, { width: 10 }, { width: 10 },
+    { width: 12 }, { width: 14 }, { width: 13 },
+  ];
+
+  const todayStamp = new Date().toISOString().slice(0, 10);
+  await downloadExcelFile(wb, `ATOM_QMS_Tracker_${fileRangeTag}_${todayStamp}.xlsx`);
 }
