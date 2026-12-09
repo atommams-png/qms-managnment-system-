@@ -260,7 +260,7 @@ export const CodeSnippet: React.FC<CodeSnippetProps> = ({
     >
       {/* Top Header Bar */}
       <div className="flex items-center justify-between px-3 py-1.5 bg-slate-800/90 border-b border-slate-700/60 select-none">
-        <div className="flex items-center gap-1.5 text-slate-300 font-sans text-[11px] font-semibold tracking-wide">
+        <div className="flex items-center gap-1.5 text-slate-300 font-mono text-[11px] font-semibold tracking-wide">
           <Terminal className="h-3.5 w-3.5 text-emerald-400" />
           <span>{language}</span>
           <span className="text-slate-500 font-sans text-[10px]">
@@ -272,11 +272,11 @@ export const CodeSnippet: React.FC<CodeSnippetProps> = ({
       {/* Code Area */}
       <div className="overflow-x-auto p-3 sm:p-4">
         <pre
-          className="font-sans leading-relaxed whitespace-pre font-normal text-slate-100 m-0"
+          className="font-mono leading-relaxed whitespace-pre font-normal text-slate-100 m-0"
           style={{
             tabSize: 4,
             MozTabSize: 4,
-            fontFamily: "'Century Gothic', sans-serif",
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
           }}
         >
           {showLineNumbers ? (
@@ -386,15 +386,17 @@ export const FormattedOptionText: React.FC<FormattedOptionTextProps> = ({
 
   return (
     <div
-      className={`whitespace-pre-wrap break-words leading-relaxed font-sans ${
+      className={`whitespace-pre-wrap break-words leading-relaxed ${
         isCode
-          ? 'text-xs sm:text-sm bg-muted/40 px-2 py-1 rounded border border-border/50 text-foreground'
-          : ''
+          ? 'font-mono text-xs sm:text-sm bg-muted/40 px-2 py-1 rounded border border-border/50 text-foreground'
+          : 'font-sans'
       } ${className}`}
       style={{
         tabSize: 4,
         MozTabSize: 4,
-        fontFamily: "'Century Gothic', sans-serif",
+        fontFamily: isCode
+          ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace'
+          : undefined,
       }}
     >
       {normalized}

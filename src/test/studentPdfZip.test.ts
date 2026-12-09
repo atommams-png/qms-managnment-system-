@@ -1,22 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import fs from 'node:fs';
-import path from 'node:path';
 import JSZip from 'jszip';
-import ExcelJS from 'exceljs';
-import { jsPDF } from 'jspdf';
-import {
-  exportAllStudentsBreakdownZip,
-  exportStudentBreakdownPdf,
-  exportQuestionPaperPdf,
-  exportExamDetailedPdfReport,
-  sanitizePdfText,
-} from '@/lib/pdfUtils';
-import {
-  EXCEL_FONT_NAME,
-  applyCenturyGothicToWorkbook,
-  exportExamResultsToExcel,
-  downloadExamQuestionPaper,
-} from '@/lib/excelUtils';
+import { exportAllStudentsBreakdownZip, exportStudentBreakdownPdf } from '@/lib/pdfUtils';
 import { Exam, Candidate, ExamResult, ExamAttempt } from '@/lib/types';
 
 const mockExam: Exam = {
@@ -153,23 +137,7 @@ describe('Individual Student PDF & All-Students ZIP Export', () => {
     });
     URL.revokeObjectURL = vi.fn();
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.startsWith('/fonts/')) {
-          const fontPath = path.join(process.cwd(), 'public', url.replace(/^\//, ''));
-          if (fs.existsSync(fontPath)) {
-            const buf = fs.readFileSync(fontPath);
-            return {
-              ok: true,
-              arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
-            };
-          }
-        }
-        return { ok: false };
-      })
-    );
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })));
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   });
 
@@ -222,153 +190,5 @@ describe('Individual Student PDF & All-Students ZIP Export', () => {
     await expect(
       exportStudentBreakdownPdf(mockExam, mockCandidates[0], mockResults[0], mockAttempts[0])
     ).resolves.toBeUndefined();
-  });
-
-  it('sanitizes Rupee and non-WinAnsi Unicode symbols without UTF-16 spacing corruption', async () => {
-    expect(sanitizePdfText('A machine costs ₹1,20,000 and freight is ₹8,000 → total ≥ ₹10,000')).toBe(
-      'A machine costs Rs. 1,20,000 and freight is Rs. 8,000 -> total >= Rs. 10,000'
-    );
-    expect(sanitizePdfText('Item • Note — Ready')).toBe('Item • Note — Ready');
-
-    const unicodeExam: Exam = {
-      ...mockExam,
-      questions: [
-        {
-          id: 'q-acc-1',
-          examId: 'exam-1',
-          type: 'mcq',
-          section: 'Accountancy',
-          marks: 1,
-          negativeMarks: 0,
-          text: 'A machine is purchased for ₹1,20,000, installation costs ₹8,000 and freight to bring it is ₹2,000. Its estimated residual value is ₹10,000. What is the depreciable amount under the straight-line method?',
-          options: ['₹1,00,000', '₹1,10,000', '₹1,20,000', '₹1,30,000'],
-          correctAnswer: 2,
-        },
-        {
-          id: 'q-apt-2',
-          examId: 'exam-1',
-          type: 'mcq',
-          section: 'Quantitative Aptitude',
-          marks: 1,
-          negativeMarks: 0,
-          text: 'A laptop marked at ₹50,000 is sold at a discount of 12%. If GST is excluded from the calculation, what is the selling price before tax?',
-          options: ['₹43,000', '₹46,000', '₹44,000', '₹45,000'],
-          correctAnswer: 2,
-        },
-      ],
-    };
-
-    const unicodeAttempts: ExamAttempt[] = [
-      {
-        id: 'att-u1',
-        candidateId: 'c-1',
-        examId: 'exam-1',
-        startedAt: '2026-11-30T02:00:00Z',
-        submittedAt: '2026-11-30T02:20:00Z',
-        tabSwitches: 0,
-        isSubmitted: true,
-        answers: [
-          { questionId: 'q-acc-1', selectedAnswer: 2 },
-          { questionId: 'q-apt-2', selectedAnswer: 1 },
-        ],
-      },
-    ];
-
-    const unicodeResults: ExamResult[] = [
-      {
-        attemptId: 'att-u1',
-        candidateId: 'c-1',
-        examId: 'exam-1',
-        totalQuestions: 2,
-        correctAnswers: 1,
-        wrongAnswers: 1,
-        unanswered: 0,
-        totalMarks: 2,
-        obtainedMarks: 1,
-        percentage: 50,
-      },
-    ];
-
-    const capturedPdfStreams: string[] = [];
-    const renderedTextChunks: string[] = [];
-    const initializedHook: [string, (this: jsPDF) => void] = [
-      'initialized',
-      function (this: jsPDF) {
-        const docRef = this;
-        const origText = docRef.text.bind(docRef);
-        docRef.text = ((text: string | string[], x: number, y: number, opts?: any, transform?: any) => {
-          const items = Array.isArray(text) ? text : [text];
-          for (const item of items) {
-            renderedTextChunks.push(String(item));
-          }
-          return origText(text, x, y, opts, transform);
-        }) as typeof docRef.text;
-        docRef.save = (() => {
-          capturedPdfStreams.push(docRef.output());
-          return docRef;
-        }) as typeof docRef.save;
-      },
-    ];
-    (jsPDF as any).API.events.push(initializedHook);
-
-    try {
-      await exportQuestionPaperPdf(unicodeExam);
-      await exportStudentBreakdownPdf(unicodeExam, mockCandidates[0], unicodeResults[0], unicodeAttempts[0]);
-      await exportExamDetailedPdfReport(unicodeExam, [mockCandidates[0]], unicodeResults, unicodeAttempts);
-    } finally {
-      const events = (jsPDF as any).API.events as any[];
-      const idx = events.indexOf(initializedHook);
-      if (idx !== -1) events.splice(idx, 1);
-    }
-
-    expect(capturedPdfStreams).toHaveLength(3);
-    for (const pdfRaw of capturedPdfStreams) {
-      expect(pdfRaw.startsWith('%PDF-')).toBe(true);
-      expect(pdfRaw).toContain('/BaseFont /CenturyGothic');
-      // Ensure every Tf font-selection operator in page streams uses embedded CenturyGothic (/F15-/F18), not built-in /F1-/F14
-      const tfIds = [...pdfRaw.matchAll(/\/F(\d+)\s+[\d.]+\s+Tf/g)].map((m) => Number(m[1]));
-      expect(tfIds.length).toBeGreaterThan(0);
-      for (const id of tfIds) {
-        expect(id).toBeGreaterThanOrEqual(15);
-      }
-      expect(pdfRaw).not.toMatch(/\( A   m a c h i n e|\( R s \./);
-      expect(pdfRaw).not.toMatch(/C o r r e c t   A n s w e r/);
-      expect(pdfRaw).not.toContain('¹1,20,000');
-    }
-    expect(renderedTextChunks.some((t) => t.includes('Rs. 1,20,000'))).toBe(true);
-    expect(renderedTextChunks.some((t) => t.includes('Correct Answer'))).toBe(true);
-    expect(renderedTextChunks.some((t) => /[₹✓¹]/.test(t))).toBe(false);
-  });
-
-  it('applies Century Gothic font across all Excel workbook exports', async () => {
-    await exportExamResultsToExcel(mockExam, mockCandidates, mockResults, mockAttempts);
-    await downloadExamQuestionPaper(mockExam);
-
-    expect(capturedBlobs).toHaveLength(2);
-    for (const blob of capturedBlobs) {
-      const buf = await new Promise<ArrayBuffer>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as ArrayBuffer);
-        reader.onerror = () => reject(reader.error);
-        reader.readAsArrayBuffer(blob);
-      });
-      const wb = new ExcelJS.Workbook();
-      await wb.xlsx.load(buf);
-      expect(wb.worksheets.length).toBeGreaterThan(0);
-      wb.eachSheet((ws) => {
-        ws.eachRow({ includeEmpty: false }, (row) => {
-          row.eachCell({ includeEmpty: false }, (cell) => {
-            expect(cell.font?.name).toBe(EXCEL_FONT_NAME);
-          });
-        });
-      });
-    }
-
-    const sampleWb = new ExcelJS.Workbook();
-    const ws = sampleWb.addWorksheet('Test');
-    const row = ws.addRow(['Code']);
-    row.getCell(1).font = { name: 'Consolas', size: 10 };
-    applyCenturyGothicToWorkbook(sampleWb);
-    expect(row.getCell(1).font?.name).toBe('Century Gothic');
   });
 });

@@ -12,221 +12,6 @@ import {
 } from './trackerUtils';
 import { parseQuestionContent } from '@/components/FormattedQuestionText';
 
-// Helper: Safe text sanitization for jsPDF built-in fonts (WinAnsiEncoding only).
-// Any character outside WinAnsi causes jsPDF to encode the entire string in UTF-16BE,
-// producing wide space-separated characters, mangled glyphs (e.g. ₹ -> ¹), and right-edge clipping.
-const WINANSI_EXTRA_CODEPOINTS = new Set([
-  0x20ac, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6,
-  0x2030, 0x0160, 0x2039, 0x0152, 0x017d, 0x2018, 0x2019, 0x201c,
-  0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a,
-  0x0153, 0x017e, 0x0178,
-]);
-
-const PDF_CHAR_REPLACEMENTS: Array<[RegExp, string]> = [
-  [/\u20B9\s*(?=\d)/g, 'Rs. '],
-  [/\u20B9/g, 'Rs.'],
-  [/\u20A8/g, 'Rs.'],
-  [/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, ' '],
-  [/[\u200B-\u200D\u2060\uFEFF\u00AD]/g, ''],
-  [/[\u2212\u2010\u2011\u2012]/g, '-'],
-  [/[\u2032\u02B9]/g, "'"],
-  [/[\u2033\u02BA]/g, '"'],
-  [/\u2192|\u2794|\u279C/g, '->'],
-  [/\u2190/g, '<-'],
-  [/\u2194/g, '<->'],
-  [/\u21D2/g, '=>'],
-  [/\u21D0/g, '<='],
-  [/\u21D4/g, '<=>'],
-  [/\u2265/g, '>='],
-  [/\u2264/g, '<='],
-  [/\u2260/g, '!='],
-  [/\u2248/g, '~='],
-  [/\u2261/g, '==='],
-  [/\u221A/g, 'sqrt'],
-  [/\u221E/g, 'infinity'],
-  [/\u2211/g, 'sum'],
-  [/\u222B/g, 'integral'],
-  [/\u2208/g, 'in'],
-  [/\u2209/g, 'not in'],
-  [/\u222A/g, 'U'],
-  [/\u2229/g, 'intersect'],
-  [/\u2206|\u0394/g, 'Delta'],
-  [/\u03A9|\u2126/g, 'Ohm'],
-  [/\u03C0/g, 'pi'],
-  [/\u03B1/g, 'alpha'],
-  [/\u03B2/g, 'beta'],
-  [/\u03B3/g, 'gamma'],
-  [/\u03B4/g, 'delta'],
-  [/\u03B8/g, 'theta'],
-  [/\u03BB/g, 'lambda'],
-  [/\u03C3/g, 'sigma'],
-  [/[\u2713\u2714]/g, 'OK'],
-  [/[\u2715\u2716\u2717\u2718]/g, 'x'],
-  [/\u2070/g, '^0'],
-  [/\u2074/g, '^4'],
-  [/\u2075/g, '^5'],
-  [/\u2076/g, '^6'],
-  [/\u2077/g, '^7'],
-  [/\u2078/g, '^8'],
-  [/\u2079/g, '^9'],
-  [/\u207A/g, '^+'],
-  [/\u207B/g, '^-'],
-  [/\u2080/g, '0'],
-  [/\u2081/g, '1'],
-  [/\u2082/g, '2'],
-  [/\u2083/g, '3'],
-  [/\u2084/g, '4'],
-  [/\u2085/g, '5'],
-  [/\u2086/g, '6'],
-  [/\u2087/g, '7'],
-  [/\u2088/g, '8'],
-  [/\u2089/g, '9'],
-];
-
-export function sanitizePdfText(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  let text = String(value);
-  for (const [pattern, replacement] of PDF_CHAR_REPLACEMENTS) {
-    text = text.replace(pattern, replacement);
-  }
-  let out = '';
-  for (const ch of text) {
-    const code = ch.codePointAt(0) ?? 0;
-    if (
-      code === 0x09 ||
-      code === 0x0a ||
-      code === 0x0d ||
-      (code >= 0x20 && code <= 0x7e) ||
-      (code >= 0xa0 && code <= 0xff) ||
-      WINANSI_EXTRA_CODEPOINTS.has(code)
-    ) {
-      out += ch;
-    } else if (code <= 0xffff) {
-      out += '?';
-    }
-  }
-  return out;
-}
-
-export interface CenturyGothicFontPack {
-  regular: string;
-  bold: string;
-  italic: string;
-  bolditalic: string;
-}
-
-let cachedCenturyGothicFonts: CenturyGothicFontPack | null = null;
-let fontLoadPromise: Promise<CenturyGothicFontPack | null> | null = null;
-
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
-}
-
-async function fetchFontBase64(url: string): Promise<string | null> {
-  try {
-    const response = await fetch(url);
-    if (!response.ok) return null;
-    const buffer = await response.arrayBuffer();
-    return arrayBufferToBase64(buffer);
-  } catch {
-    return null;
-  }
-}
-
-export async function loadCenturyGothicFonts(): Promise<CenturyGothicFontPack | null> {
-  if (cachedCenturyGothicFonts) return cachedCenturyGothicFonts;
-  if (fontLoadPromise) return fontLoadPromise;
-
-  fontLoadPromise = (async () => {
-    const [regular, bold, italic, bolditalic] = await Promise.all([
-      fetchFontBase64('/fonts/GOTHIC.TTF'),
-      fetchFontBase64('/fonts/GOTHICB.TTF'),
-      fetchFontBase64('/fonts/GOTHICI.TTF'),
-      fetchFontBase64('/fonts/GOTHICBI.TTF'),
-    ]);
-
-    if (!regular) {
-      fontLoadPromise = null;
-      return null;
-    }
-
-    cachedCenturyGothicFonts = {
-      regular,
-      bold: bold || regular,
-      italic: italic || regular,
-      bolditalic: bolditalic || bold || italic || regular,
-    };
-    return cachedCenturyGothicFonts;
-  })();
-
-  return fontLoadPromise;
-}
-
-function createPdfDocument(
-  options?: ConstructorParameters<typeof jsPDF>[0],
-  fonts?: CenturyGothicFontPack | null
-): jsPDF {
-  const doc = new jsPDF(options);
-
-  if (fonts?.regular) {
-    doc.addFileToVFS('GOTHIC.TTF', fonts.regular);
-    doc.addFont('GOTHIC.TTF', 'CenturyGothic', 'normal');
-    doc.addFileToVFS('GOTHICB.TTF', fonts.bold);
-    doc.addFont('GOTHICB.TTF', 'CenturyGothic', 'bold');
-    doc.addFileToVFS('GOTHICI.TTF', fonts.italic);
-    doc.addFont('GOTHICI.TTF', 'CenturyGothic', 'italic');
-    doc.addFileToVFS('GOTHICBI.TTF', fonts.bolditalic);
-    doc.addFont('GOTHICBI.TTF', 'CenturyGothic', 'bolditalic');
-
-    const origSetFont = doc.setFont.bind(doc);
-    doc.setFont = ((_fontName?: string, fontStyle?: string, fontWeight?: string | number) => {
-      const style = (fontStyle || 'normal').toLowerCase();
-      const normStyle =
-        style === 'bold' || style === 'italic' || style === 'bolditalic'
-          ? style
-          : style === 'oblique'
-          ? 'italic'
-          : style === 'boldoblique'
-          ? 'bolditalic'
-          : 'normal';
-      return origSetFont('CenturyGothic', normStyle, fontWeight);
-    }) as typeof doc.setFont;
-
-    origSetFont('CenturyGothic', 'normal');
-  }
-
-  const origText = doc.text.bind(doc);
-  doc.text = ((text: string | string[], x: number, y: number, opts?: any, transform?: any) => {
-    const safe = Array.isArray(text)
-      ? text.map((line) => sanitizePdfText(line))
-      : sanitizePdfText(text);
-    return origText(safe, x, y, opts, transform);
-  }) as typeof doc.text;
-
-  const origSplit = doc.splitTextToSize.bind(doc);
-  doc.splitTextToSize = ((text: string, maxlen: number, opts?: any) => {
-    return origSplit(sanitizePdfText(text), maxlen, opts);
-  }) as typeof doc.splitTextToSize;
-
-  const origTextWidth = doc.getTextWidth.bind(doc);
-  doc.getTextWidth = ((text: string) => {
-    return origTextWidth(sanitizePdfText(text));
-  }) as typeof doc.getTextWidth;
-
-  const origUnitWidth = doc.getStringUnitWidth.bind(doc);
-  doc.getStringUnitWidth = ((text: string, opts?: any) => {
-    return origUnitWidth(sanitizePdfText(text), opts);
-  }) as typeof doc.getStringUnitWidth;
-
-  return doc;
-}
-
 // Helper: Format date/time
 function formatDateTime(value?: string | null): string {
   if (!value) return 'N/A';
@@ -395,7 +180,7 @@ function draw3DDonutOnCanvas(
 
   if (total <= 0) {
     ctx.fillStyle = '#94a3b8';
-    ctx.font = 'bold 20px Century Gothic, sans-serif';
+    ctx.font = 'bold 20px Inter, Century Gothic';
     ctx.textAlign = 'center';
     ctx.fillText('No data available', centerX, centerY);
     return;
@@ -792,12 +577,12 @@ function drawComparativeChartHeader(
 
   // Header Title
   ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 22px Century Gothic, sans-serif';
+  ctx.font = 'bold 22px Century Gothic, Inter, sans-serif';
   ctx.textAlign = 'left';
   ctx.fillText(title, 35, 45);
 
   // Legend 1 (Pre / Baseline - Royal Blue)
-  ctx.font = 'bold 15px Century Gothic, sans-serif';
+  ctx.font = 'bold 15px Century Gothic, Inter, sans-serif';
   ctx.fillStyle = '#2563eb';
   ctx.fillRect(width - 560, 28, 16, 16);
   const l1 = exam1Label.length > 22 ? exam1Label.substring(0, 20) + '...' : exam1Label;
@@ -850,7 +635,7 @@ function createPairedComparative3DChart(
     ctx.stroke();
 
     ctx.fillStyle = '#94a3b8';
-    ctx.font = '14px Century Gothic, sans-serif';
+    ctx.font = '14px Century Gothic, Inter, sans-serif';
     ctx.textAlign = 'right';
     ctx.fillText(`${g * 25}${unit}`, chartStartX - 25, gy + 5);
   }
@@ -882,7 +667,7 @@ function createPairedComparative3DChart(
 
     // Values on top
     ctx.fillStyle = '#2563eb';
-    ctx.font = 'bold 15px Century Gothic, sans-serif';
+    ctx.font = 'bold 15px Century Gothic, Inter, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(`${v1}${unit}`, b1x + barW / 2 + depth / 2, b1y - depth - 6);
 
@@ -893,13 +678,13 @@ function createPairedComparative3DChart(
     if (item.badge) {
       const isPos = !item.badge.startsWith('-');
       ctx.fillStyle = isPos ? '#166534' : '#991b1b';
-      ctx.font = 'bold 13px Century Gothic, sans-serif';
+      ctx.font = 'bold 13px Century Gothic, Inter, sans-serif';
       ctx.fillText(item.badge, groupX + barW + 6 + depth / 2, Math.min(b1y, b2y) - depth - 22);
     }
 
     // Label below floor
     ctx.fillStyle = '#1e293b';
-    ctx.font = 'bold 14px Century Gothic, sans-serif';
+    ctx.font = 'bold 14px Century Gothic, Inter, sans-serif';
     const cleanLabel = item.label.length > 20 ? item.label.substring(0, 18) + '...' : item.label;
     ctx.fillText(cleanLabel, groupX + barW + 6, floorY + 34);
   });
@@ -931,7 +716,7 @@ function createImprovementDonutChart(
 
   // Header Title
   ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 22px Century Gothic, sans-serif';
+  ctx.font = 'bold 22px Century Gothic, Inter, sans-serif';
   ctx.textAlign = 'left';
   ctx.fillText('Student Improvement Distribution (Cohort Trajectory)', 35, 45);
   ctx.restore();
@@ -1367,21 +1152,18 @@ export async function exportExamDetailedPdfReport(
 
   const flaggedCount = candidateResults.filter((cr) => cr.submissionStatus === 'Limit Exceeded').length;
 
-  const [logoDataUrl, centuryFonts] = await Promise.all([
-    getLogoDataUrl(),
-    loadCenturyGothicFonts(),
-  ]);
-
   // Initialize jsPDF Document (Portrait, A4)
-  const doc = createPdfDocument({
+  const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
     format: 'a4',
-  }, centuryFonts);
+  });
 
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const darkTextColor = [30, 41, 59]; // slate-800
+
+  const logoDataUrl = await getLogoDataUrl();
 
   // Helper for Header Banner on Cover Page
   const drawCoverHeader = () => {
@@ -2022,7 +1804,7 @@ export async function exportExamDetailedPdfReport(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     const maxQTextWidth = (pageWidth - 16) - 16 - 2; // 176mm, perfectly aligned inside table margin (16mm to 192mm)
-    const splitQText = doc.splitTextToSize(`"${sanitizePdfText(qa.question.text)}"`, maxQTextWidth);
+    const splitQText = doc.splitTextToSize(`"${qa.question.text}"`, maxQTextWidth);
     const qTextHeight = splitQText.length * 4.2 + 2;
     const optionRowsCount = (qa.question.options || []).length || 4;
 
@@ -2133,8 +1915,8 @@ export async function exportExamDetailedPdfReport(
 
       return [
         `Option ${optLetter}`,
-        sanitizePdfText(optText),
-        isCorrect ? 'Correct Answer' : 'Incorrect Choice',
+        optText,
+        isCorrect ? '✓ Correct Answer' : 'Incorrect Choice',
         `${chosenCount} Candidate${chosenCount !== 1 ? 's' : ''} (${pct}%)`,
       ];
     });
@@ -2158,7 +1940,7 @@ export async function exportExamDetailedPdfReport(
       },
       didParseCell: (data) => {
         if (data.section === 'body' && data.column.index === 2) {
-          if (data.cell.raw === 'Correct Answer') {
+          if (data.cell.raw === '✓ Correct Answer') {
             data.cell.styles.textColor = [0, 128, 55];
             data.cell.styles.fillColor = [236, 253, 245];
           } else {
@@ -2976,11 +2758,7 @@ export async function exportQuestionPaperPdf(
   options?: { showAnswers?: boolean }
 ): Promise<void> {
   const showAnswers = options?.showAnswers ?? true;
-  const [logoDataUrl, centuryFonts] = await Promise.all([
-    getLogoDataUrl(),
-    loadCenturyGothicFonts(),
-  ]);
-  const doc = createPdfDocument({ orientation: 'portrait', unit: 'mm', format: 'a4' }, centuryFonts);
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
   const pageWidth = 210;
   const pageHeight = 297;
@@ -2990,6 +2768,7 @@ export async function exportQuestionPaperPdf(
   const bottomMargin = 14;
   const contentWidth = pageWidth - leftMargin - rightMargin; // 186mm
 
+  const logoDataUrl = await getLogoDataUrl();
   const examNegMarks = Math.abs(safeNum(exam.settings?.negativeMarks, 0));
   const totalMarks = exam.questions.reduce((sum, q) => sum + safeNum(q.marks, 1), 0);
 
@@ -3104,11 +2883,11 @@ export async function exportQuestionPaperPdf(
       : q.type === 'reading-comprehension'
       ? 'Reading Comprehension'
       : q.type === 'text-audio'
-      ? 'Text -> Audio'
+      ? 'Text → Audio'
       : q.type === 'audio-text'
-      ? 'Audio -> Text'
+      ? 'Audio → Text'
       : q.type === 'audio-audio'
-      ? 'Audio -> Audio'
+      ? 'Audio → Audio'
       : (q.type || 'MCQ');
 
     // Parse question text into prose and code blocks
@@ -3128,7 +2907,7 @@ export async function exportQuestionPaperPdf(
 
     if (contentBlocks.length > 0 && contentBlocks[0].type === 'text') {
       hasFirstText = true;
-      const cleanFirst = sanitizePdfText(contentBlocks[0].content.replace(/^Q?\d+[\.\:]\s*/i, ''));
+      const cleanFirst = contentBlocks[0].content.replace(/^Q?\d+[\.\:]\s*/i, '');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9.5);
       promptLines = doc.splitTextToSize(`Q${qNum}. ${cleanFirst}`, innerWidth);
@@ -3139,10 +2918,10 @@ export async function exportQuestionPaperPdf(
     let passageH = 0;
     let passageLines: string[] = [];
     if (q.type === 'reading-comprehension' && q.passage) {
-      doc.setFont('helvetica', 'italic');
+      doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
-      passageLines = doc.splitTextToSize(`Passage: ${sanitizePdfText(q.passage)}`, innerWidth - 6);
-      passageH = passageLines.length * 3.4 + 7 + 2.0;
+      passageLines = doc.splitTextToSize(`Passage: ${q.passage}`, innerWidth - 6);
+      passageH = Math.min(42, passageLines.length * 3.4 + 7) + 2.0;
     }
 
     // Measure Question Image
@@ -3151,40 +2930,18 @@ export async function exportQuestionPaperPdf(
       imgH = 30 + 2.0;
     }
 
-    // Measure Code & Subsequent Text Blocks (pre-wrapped so layout height matches rendering)
+    // Measure Code & Subsequent Text Blocks
     let blocksH = 0;
-    const extraBlocks: Array<
-      | { kind: 'code'; language: string; codeLines: string[]; rawLineCount: number; height: number }
-      | { kind: 'text'; lines: string[]; height: number }
-    > = [];
     contentBlocks.forEach((block, bIdx) => {
       if (bIdx === 0 && hasFirstText) return;
       if (block.type === 'code') {
-        const rawLines = sanitizePdfText(block.content).split('\n');
-        const wrappedCodeLines: string[] = [];
-        doc.setFont('courier', 'normal');
-        doc.setFontSize(8);
-        rawLines.forEach((line) => {
-          const expanded = line.replace(/\t/g, '    ');
-          const chunks = doc.splitTextToSize(expanded, innerWidth - 14);
-          wrappedCodeLines.push(...(chunks.length > 0 ? chunks : ['']));
-        });
-        const h = 4.8 + (wrappedCodeLines.length * 3.4) + 2.5 + 2.0;
-        blocksH += h;
-        extraBlocks.push({
-          kind: 'code',
-          language: (block.language && block.language.toLowerCase() !== 'code') ? block.language : 'Python',
-          codeLines: wrappedCodeLines,
-          rawLineCount: rawLines.length,
-          height: h,
-        });
+        const rawLines = block.content.split('\n');
+        blocksH += 4.8 + (rawLines.length * 3.4) + 2.5 + 2.0;
       } else {
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(9);
-        const tLines = doc.splitTextToSize(sanitizePdfText(block.content), innerWidth);
-        const h = (tLines.length * 4.0) + 1.2;
-        blocksH += h;
-        extraBlocks.push({ kind: 'text', lines: tLines, height: h });
+        const tLines = doc.splitTextToSize(block.content, innerWidth);
+        blocksH += (tLines.length * 4.0) + 1.2;
       }
     });
 
@@ -3292,7 +3049,7 @@ export async function exportQuestionPaperPdf(
 
     // B. Render Reading Passage (if RC)
     if (q.type === 'reading-comprehension' && q.passage) {
-      const pBoxH = passageLines.length * 3.4 + 7;
+      const pBoxH = Math.min(42, passageLines.length * 3.4 + 7);
       doc.setFillColor(248, 250, 252);
       doc.setDrawColor(203, 213, 225);
       doc.roundedRect(innerLeft, itemY, innerWidth, pBoxH, 1.2, 1.2, 'FD');
@@ -3303,9 +3060,8 @@ export async function exportQuestionPaperPdf(
       doc.text('Reading Passage:', innerLeft + 3.5, itemY + 3.8);
 
       doc.setFont('helvetica', 'italic');
-      doc.setFontSize(8);
       doc.setTextColor(71, 85, 105);
-      doc.text(passageLines, innerLeft + 3.5, itemY + 7.2);
+      doc.text(passageLines.slice(0, 10), innerLeft + 3.5, itemY + 7.2);
 
       itemY += pBoxH + 2.0;
     }
@@ -3325,11 +3081,15 @@ export async function exportQuestionPaperPdf(
     }
 
     // D. Render Code Blocks and Trailing Prose Text
-    extraBlocks.forEach((block) => {
-      if (block.kind === 'code') {
+    contentBlocks.forEach((block, bIdx) => {
+      if (bIdx === 0 && hasFirstText) return;
+
+      if (block.type === 'code') {
+        const rawLines = block.content.split('\n');
+        const codeLines = rawLines.map(l => l.replace(/\t/g, '    '));
         const headerH = 4.8;
         const lineH = 3.4;
-        const bodyH = block.codeLines.length * lineH + 2.5;
+        const bodyH = codeLines.length * lineH + 2.5;
         const totalCodeBoxH = headerH + bodyH;
 
         // Outer Dark Container
@@ -3351,7 +3111,7 @@ export async function exportQuestionPaperPdf(
         doc.text('>_ ', innerLeft + 3, itemY + 3.4);
 
         // Language
-        const langLabel = block.language;
+        const langLabel = (block.language && block.language.toLowerCase() !== 'code') ? block.language : 'Python';
         doc.setTextColor(203, 213, 225); // slate-300
         doc.text(langLabel, innerLeft + 8.5, itemY + 3.4);
 
@@ -3359,13 +3119,13 @@ export async function exportQuestionPaperPdf(
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(6.5);
         doc.setTextColor(148, 163, 184); // slate-400
-        const lText = `(${block.rawLineCount} line${block.rawLineCount !== 1 ? 's' : ''})`;
+        const lText = `(${codeLines.length} line${codeLines.length !== 1 ? 's' : ''})`;
         const lX = innerLeft + 8.5 + doc.getTextWidth(langLabel) + 2;
         doc.text(lText, lX, itemY + 3.3);
 
         // Monospace code lines with line numbers
         let cLineY = itemY + headerH + 2.8;
-        block.codeLines.forEach((cLine, lineIdx) => {
+        codeLines.forEach((cLine, lineIdx) => {
           // Line number
           doc.setFont('courier', 'normal');
           doc.setFontSize(7.5);
@@ -3376,7 +3136,9 @@ export async function exportQuestionPaperPdf(
           doc.setFont('courier', 'normal');
           doc.setFontSize(8);
           doc.setTextColor(241, 245, 249); // slate-100
-          doc.text(cLine, innerLeft + 9, cLineY);
+          const maxC = 88;
+          const disp = cLine.length > maxC ? cLine.substring(0, maxC - 3) + '...' : cLine;
+          doc.text(disp, innerLeft + 9, cLineY);
 
           cLineY += lineH;
         });
@@ -3387,7 +3149,8 @@ export async function exportQuestionPaperPdf(
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(9);
         doc.setTextColor(15, 23, 42);
-        block.lines.forEach((tl: string) => {
+        const tLines = doc.splitTextToSize(block.content, innerWidth);
+        tLines.forEach((tl: string) => {
           doc.text(tl, innerLeft, itemY + 3.5);
           itemY += 4.0;
         });
@@ -3683,10 +3446,9 @@ function buildStudentBreakdownPdfDoc(
   candidate: Candidate,
   result: ExamResult | undefined,
   attempt: ExamAttempt | undefined,
-  logoDataUrl: string | null,
-  fonts?: CenturyGothicFontPack | null
+  logoDataUrl: string | null
 ): jsPDF {
-  const doc = createPdfDocument({ orientation: 'portrait', unit: 'mm', format: 'a4' }, fonts);
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = 210;
   const pageHeight = 297;
   const leftMargin = 12;
@@ -3776,25 +3538,13 @@ function buildStudentBreakdownPdfDoc(
   // Top Exam Title Strip
   doc.setFillColor(0, 128, 55);
   doc.roundedRect(leftMargin, currentY, contentWidth, 10, 2, 2, 'F');
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  const codeText = `Code: ${exam.code}`;
-  const codeTextW = doc.getTextWidth(codeText);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   doc.setTextColor(255, 255, 255);
-  const maxBannerTitleW = contentWidth - codeTextW - 14;
-  let bannerTitle = sanitizePdfText(`INDIVIDUAL CANDIDATE REPORT  •  ${exam.name}`);
-  if (doc.getTextWidth(bannerTitle) > maxBannerTitleW) {
-    while (bannerTitle.length > 30 && doc.getTextWidth(`${bannerTitle}...`) > maxBannerTitleW) {
-      bannerTitle = bannerTitle.slice(0, -1).trimEnd();
-    }
-    bannerTitle = `${bannerTitle}...`;
-  }
-  doc.text(bannerTitle, leftMargin + 4, currentY + 6.4);
+  doc.text(`INDIVIDUAL CANDIDATE REPORT  •  ${exam.name}`, leftMargin + 4, currentY + 6.4);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
-  doc.text(codeText, pageWidth - rightMargin - 4, currentY + 6.3, { align: 'right' });
+  doc.text(`Code: ${exam.code}`, pageWidth - rightMargin - 4, currentY + 6.3, { align: 'right' });
   currentY += 12.5;
 
   // Candidate Header Card (matching Candidate Breakdown Dialog)
@@ -3982,7 +3732,7 @@ function buildStudentBreakdownPdfDoc(
     let passageLines: string[] = [];
     let passageH = 0;
     if (passageText) {
-      doc.setFont('helvetica', 'italic');
+      doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.8);
       passageLines = doc.splitTextToSize(passageText, innerWidth - 6);
       passageH = passageLines.length * 3.3 + 6.5 + 2.0;
@@ -4003,8 +3753,12 @@ function buildStudentBreakdownPdfDoc(
         doc.setFontSize(7.8);
         rawLines.forEach((line) => {
           const expanded = line.replace(/\t/g, '    ');
-          const chunks = doc.splitTextToSize(expanded, innerWidth - 14);
-          wrappedCodeLines.push(...(chunks.length > 0 ? chunks : ['']));
+          if (expanded.length <= 84) {
+            wrappedCodeLines.push(expanded);
+          } else {
+            const chunks = doc.splitTextToSize(expanded, innerWidth - 14);
+            wrappedCodeLines.push(...chunks);
+          }
         });
         const h = 4.8 + wrappedCodeLines.length * 3.4 + 2.5 + 2.0;
         measuredBlocks.push({
@@ -4106,7 +3860,36 @@ function buildStudentBreakdownPdfDoc(
     let itemY = cardTop + cardPad;
 
     // A. Card Header Row
-    // Compute Right-aligned Status Pill first so left pills/marks never overlap it
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    const qTitle = `Question ${qNum}`;
+    doc.text(qTitle, innerLeft, itemY + 3.6);
+    let badgeX = innerLeft + doc.getTextWidth(qTitle) + 3;
+
+    const drawHeaderPill = (txt: string, bg: [number, number, number], border: [number, number, number], fg: [number, number, number]) => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.8);
+      const pw = doc.getTextWidth(txt) + 4.5;
+      doc.setFillColor(bg[0], bg[1], bg[2]);
+      doc.setDrawColor(border[0], border[1], border[2]);
+      doc.roundedRect(badgeX, itemY + 0.4, pw, 4.3, 1, 1, 'FD');
+      doc.setTextColor(fg[0], fg[1], fg[2]);
+      doc.text(txt, badgeX + pw / 2, itemY + 3.4, { align: 'center' });
+      badgeX += pw + 2;
+    };
+
+    drawHeaderPill(getQuestionTypeLabel(q.type), [248, 250, 252], [203, 213, 225], [51, 65, 85]);
+    if (q.section && q.section.trim()) {
+      drawHeaderPill(q.section.trim(), [236, 253, 245], [167, 243, 208], [6, 95, 70]);
+    }
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`(+${formatMarks(qMarks)} / -${qNegMarks.toFixed(2)} marks)`, badgeX + 1, itemY + 3.4);
+
+    // Right-aligned Status Pill
     const statusText = isCorrect
       ? `Correct (+${formatMarks(earnedMarks)})`
       : isWrong
@@ -4116,58 +3899,6 @@ function buildStudentBreakdownPdfDoc(
     doc.setFontSize(7.2);
     const statusW = doc.getTextWidth(statusText) + 6;
     const statusX = innerLeft + innerWidth - statusW;
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9.5);
-    doc.setTextColor(15, 23, 42);
-    const qTitle = `Question ${qNum}`;
-    doc.text(qTitle, innerLeft, itemY + 3.6);
-    let badgeX = innerLeft + doc.getTextWidth(qTitle) + 3;
-
-    const marksSummary = `(+${formatMarks(qMarks)} / -${qNegMarks.toFixed(2)} marks)`;
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.2);
-    const marksSummaryW = doc.getTextWidth(marksSummary);
-
-    const drawHeaderPill = (txt: string, bg: [number, number, number], border: [number, number, number], fg: [number, number, number], maxAvailW?: number) => {
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(6.8);
-      let labelTxt = sanitizePdfText(txt);
-      if (maxAvailW !== undefined) {
-        while (labelTxt.length > 4 && doc.getTextWidth(`${labelTxt}...`) + 4.5 > maxAvailW) {
-          labelTxt = labelTxt.slice(0, -1).trimEnd();
-        }
-        if (labelTxt !== sanitizePdfText(txt)) {
-          labelTxt = `${labelTxt}...`;
-        }
-      }
-      const pw = doc.getTextWidth(labelTxt) + 4.5;
-      if (maxAvailW !== undefined && pw > maxAvailW) return;
-      doc.setFillColor(bg[0], bg[1], bg[2]);
-      doc.setDrawColor(border[0], border[1], border[2]);
-      doc.roundedRect(badgeX, itemY + 0.4, pw, 4.3, 1, 1, 'FD');
-      doc.setTextColor(fg[0], fg[1], fg[2]);
-      doc.text(labelTxt, badgeX + pw / 2, itemY + 3.4, { align: 'center' });
-      badgeX += pw + 2;
-    };
-
-    drawHeaderPill(getQuestionTypeLabel(q.type), [248, 250, 252], [203, 213, 225], [51, 65, 85]);
-    if (q.section && q.section.trim()) {
-      const maxSectionW = statusX - badgeX - marksSummaryW - 5;
-      if (maxSectionW >= 14) {
-        drawHeaderPill(q.section.trim(), [236, 253, 245], [167, 243, 208], [6, 95, 70], maxSectionW);
-      }
-    }
-
-    if (badgeX + 1 + marksSummaryW <= statusX - 2) {
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7.2);
-      doc.setTextColor(100, 116, 139);
-      doc.text(marksSummary, badgeX + 1, itemY + 3.4);
-    }
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.2);
     if (isCorrect) {
       doc.setFillColor(5, 150, 105);
       doc.setTextColor(255, 255, 255);
@@ -4454,11 +4185,8 @@ export async function exportStudentBreakdownPdf(
   result?: ExamResult,
   attempt?: ExamAttempt
 ): Promise<void> {
-  const [logoDataUrl, centuryFonts] = await Promise.all([
-    getLogoDataUrl(),
-    loadCenturyGothicFonts(),
-  ]);
-  const doc = buildStudentBreakdownPdfDoc(exam, candidate, result, attempt, logoDataUrl, centuryFonts);
+  const logoDataUrl = await getLogoDataUrl();
+  const doc = buildStudentBreakdownPdfDoc(exam, candidate, result, attempt, logoDataUrl);
   const usnPart = sanitizeFilenamePart(candidate.usn, 'NO_USN');
   const namePart = sanitizeFilenamePart(candidate.name, 'Student');
   const codePart = sanitizeFilenamePart(exam.code, 'EXAM');
@@ -4479,10 +4207,7 @@ export async function exportAllStudentsBreakdownZip(
     throw new Error('No candidates available to export');
   }
 
-  const [logoDataUrl, centuryFonts] = await Promise.all([
-    getLogoDataUrl(),
-    loadCenturyGothicFonts(),
-  ]);
+  const logoDataUrl = await getLogoDataUrl();
   const zip = new JSZip();
   const usedFilenames = new Set<string>();
 
@@ -4493,7 +4218,7 @@ export async function exportAllStudentsBreakdownZip(
       ? attempts.find(a => a.id === result.attemptId)
       : attempts.find(a => a.candidateId === candidate.id);
 
-    const doc = buildStudentBreakdownPdfDoc(exam, candidate, result, attempt, logoDataUrl, centuryFonts);
+    const doc = buildStudentBreakdownPdfDoc(exam, candidate, result, attempt, logoDataUrl);
     const pdfBytes = doc.output('arraybuffer');
 
     const usnPart = sanitizeFilenamePart(candidate.usn, `ID_${i + 1}`);
@@ -4543,11 +4268,8 @@ export async function exportAdminTrackerPdf(
   summary: TrackerSummaryResult,
   fileRangeTag = 'All_Time'
 ): Promise<void> {
-  const [logoDataUrl, centuryFonts] = await Promise.all([
-    getLogoDataUrl(),
-    loadCenturyGothicFonts(),
-  ]);
-  const doc = createPdfDocument({ orientation: 'landscape', unit: 'mm', format: 'a4' }, centuryFonts);
+  const logoDataUrl = await getLogoDataUrl();
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth(); // 297mm
   const pageHeight = doc.internal.pageSize.getHeight(); // 210mm
   const margin = 12;

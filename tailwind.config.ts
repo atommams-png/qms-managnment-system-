@@ -13,10 +13,8 @@ export default {
       },
     },
     extend: {
-      ffontFamily: {
-        "sans": ["Century Gothic"],
-        "mono": ["Century Gothic"],
-        "serif": ["Century Gothic"],
+      fontFamily: {
+        "sans": ["Century Gothic", "sans-serif"],
         "century-gothic": ["Century Gothic"],
       },
       colors: {
