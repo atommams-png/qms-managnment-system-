@@ -132,10 +132,13 @@ if (fs.existsSync(distPath)) {
     }
   }));
 
-  // SPA Route Fallback: Any non-API route serves index.html
+  // SPA Route Fallback: Any non-API, non-asset route serves index.html
   app.get('*', (req, res, next) => {
     if (req.path.startsWith('/api') || req.path.startsWith('/health')) {
       return next();
+    }
+    if (/\.(ttf|otf|woff2?|eot|png|jpe?g|gif|svg|ico|webp|js|css|map|json)$/i.test(req.path)) {
+      return res.status(404).end();
     }
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.sendFile(path.join(distPath, 'index.html'));

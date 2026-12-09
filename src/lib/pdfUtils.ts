@@ -108,104 +108,8 @@ export function sanitizePdfText(value: unknown): string {
   return out;
 }
 
-export interface CenturyGothicFontPack {
-  regular: string;
-  bold: string;
-  italic: string;
-  bolditalic: string;
-}
-
-let cachedCenturyGothicFonts: CenturyGothicFontPack | null = null;
-let fontLoadPromise: Promise<CenturyGothicFontPack | null> | null = null;
-
-export async function loadCenturyGothicFonts(): Promise<CenturyGothicFontPack | null> {
-  if (cachedCenturyGothicFonts) return cachedCenturyGothicFonts;
-  if (fontLoadPromise) return fontLoadPromise;
-
-  fontLoadPromise = (async () => {
-    try {
-      const { CENTURY_GOTHIC_FONTS } = await import('./centuryGothicFontData');
-      cachedCenturyGothicFonts = CENTURY_GOTHIC_FONTS;
-      return cachedCenturyGothicFonts;
-    } catch {
-      fontLoadPromise = null;
-      return null;
-    }
-  })();
-
-  return fontLoadPromise;
-}
-
-function createPdfDocument(
-  options?: ConstructorParameters<typeof jsPDF>[0],
-  fonts?: CenturyGothicFontPack | null
-): jsPDF {
-  const doc = new jsPDF(options);
-
-  if (fonts?.regular) {
-    try {
-      doc.addFileToVFS('GOTHIC.TTF', fonts.regular);
-      doc.addFont('GOTHIC.TTF', 'CenturyGothic', 'normal');
-      doc.addFileToVFS('GOTHICB.TTF', fonts.bold);
-      doc.addFont('GOTHICB.TTF', 'CenturyGothic', 'bold');
-      doc.addFileToVFS('GOTHICI.TTF', fonts.italic);
-      doc.addFont('GOTHICI.TTF', 'CenturyGothic', 'italic');
-      doc.addFileToVFS('GOTHICBI.TTF', fonts.bolditalic);
-      doc.addFont('GOTHICBI.TTF', 'CenturyGothic', 'bolditalic');
-
-      const hasAllUnicodeMetadata = (['normal', 'bold', 'italic', 'bolditalic'] as const).every(
-        (style) => Boolean((doc.getFont('CenturyGothic', style) as any)?.metadata?.Unicode)
-      );
-
-      if (hasAllUnicodeMetadata) {
-        const origSetFont = doc.setFont.bind(doc);
-        doc.setFont = ((_fontName?: string, fontStyle?: string, fontWeight?: string | number) => {
-          const style = (fontStyle || 'normal').toLowerCase();
-          const normStyle =
-            style === 'bold' || style === 'italic' || style === 'bolditalic'
-              ? style
-              : style === 'oblique'
-              ? 'italic'
-              : style === 'boldoblique'
-              ? 'bolditalic'
-              : 'normal';
-          return origSetFont('CenturyGothic', normStyle, fontWeight);
-        }) as typeof doc.setFont;
-
-        origSetFont('CenturyGothic', 'normal');
-      } else {
-        doc.setFont('helvetica', 'normal');
-      }
-    } catch {
-      doc.setFont('helvetica', 'normal');
-    }
-  }
-
-  const origText = doc.text.bind(doc);
-  doc.text = ((text: string | string[], x: number, y: number, opts?: any, transform?: any) => {
-    const safe = Array.isArray(text)
-      ? text.map((line) => sanitizePdfText(line))
-      : sanitizePdfText(text);
-    return origText(safe, x, y, opts, transform);
-  }) as typeof doc.text;
-
-  const origSplit = doc.splitTextToSize.bind(doc);
-  doc.splitTextToSize = ((text: string, maxlen: number, opts?: any) => {
-    return origSplit(sanitizePdfText(text), maxlen, opts);
-  }) as typeof doc.splitTextToSize;
-
-  const origTextWidth = doc.getTextWidth.bind(doc);
-  doc.getTextWidth = ((text: string) => {
-    return origTextWidth(sanitizePdfText(text));
-  }) as typeof doc.getTextWidth;
-
-  const origUnitWidth = doc.getStringUnitWidth.bind(doc);
-  doc.getStringUnitWidth = ((text: string, opts?: any) => {
-    return origUnitWidth(sanitizePdfText(text), opts);
-  }) as typeof doc.getStringUnitWidth;
-
-  return doc;
-}
+// Standard jsPDF built-in fonts (helvetica / courier) are used across all PDF exports
+// to avoid invalid TTF cmap crashes (No unicode cmap / metadata.Unicode undefined).
 
 // Helper: Format date/time
 function formatDateTime(value?: string | null): string {
@@ -249,6 +153,7 @@ async function getLogoDataUrl(): Promise<string | null> {
     }
     if (!response.ok) return null;
     const blob = await response.blob();
+    if (blob.type && !blob.type.startsWith('image/')) return null;
     return new Promise((resolve) => {
       const reader = new FileReader();
       reader.onloadend = () => resolve(reader.result as string);
@@ -3078,11 +2983,11 @@ export async function exportQuestionPaperPdf(
       : q.type === 'reading-comprehension'
       ? 'Reading Comprehension'
       : q.type === 'text-audio'
-      ? 'Text → Audio'
+      ? 'Text -> Audio'
       : q.type === 'audio-text'
-      ? 'Audio → Text'
+      ? 'Audio -> Text'
       : q.type === 'audio-audio'
-      ? 'Audio → Audio'
+      ? 'Audio -> Audio'
       : (q.type || 'MCQ');
 
     // Parse question text into prose and code blocks
