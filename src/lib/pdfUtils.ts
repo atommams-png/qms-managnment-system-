@@ -12,6 +12,201 @@ import {
 } from './trackerUtils';
 import { parseQuestionContent } from '@/components/FormattedQuestionText';
 
+// Helper: Safe text sanitization for jsPDF built-in fonts (WinAnsiEncoding only).
+// Any character outside WinAnsi causes jsPDF to encode the entire string in UTF-16BE,
+// producing wide space-separated characters, mangled glyphs (e.g. ₹ -> ¹), and right-edge clipping.
+const WINANSI_EXTRA_CODEPOINTS = new Set([
+  0x20ac, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6,
+  0x2030, 0x0160, 0x2039, 0x0152, 0x017d, 0x2018, 0x2019, 0x201c,
+  0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a,
+  0x0153, 0x017e, 0x0178,
+]);
+
+const PDF_CHAR_REPLACEMENTS: Array<[RegExp, string]> = [
+  [/\u20B9\s*(?=\d)/g, 'Rs. '],
+  [/\u20B9/g, 'Rs.'],
+  [/\u20A8/g, 'Rs.'],
+  [/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, ' '],
+  [/[\u200B-\u200D\u2060\uFEFF\u00AD]/g, ''],
+  [/[\u2212\u2010\u2011\u2012]/g, '-'],
+  [/[\u2032\u02B9]/g, "'"],
+  [/[\u2033\u02BA]/g, '"'],
+  [/\u2192|\u2794|\u279C/g, '->'],
+  [/\u2190/g, '<-'],
+  [/\u2194/g, '<->'],
+  [/\u21D2/g, '=>'],
+  [/\u21D0/g, '<='],
+  [/\u21D4/g, '<=>'],
+  [/\u2265/g, '>='],
+  [/\u2264/g, '<='],
+  [/\u2260/g, '!='],
+  [/\u2248/g, '~='],
+  [/\u2261/g, '==='],
+  [/\u221A/g, 'sqrt'],
+  [/\u221E/g, 'infinity'],
+  [/\u2211/g, 'sum'],
+  [/\u222B/g, 'integral'],
+  [/\u2208/g, 'in'],
+  [/\u2209/g, 'not in'],
+  [/\u222A/g, 'U'],
+  [/\u2229/g, 'intersect'],
+  [/\u2206|\u0394/g, 'Delta'],
+  [/\u03A9|\u2126/g, 'Ohm'],
+  [/\u03C0/g, 'pi'],
+  [/\u03B1/g, 'alpha'],
+  [/\u03B2/g, 'beta'],
+  [/\u03B3/g, 'gamma'],
+  [/\u03B4/g, 'delta'],
+  [/\u03B8/g, 'theta'],
+  [/\u03BB/g, 'lambda'],
+  [/\u03C3/g, 'sigma'],
+  [/[\u2713\u2714]/g, 'OK'],
+  [/[\u2715\u2716\u2717\u2718]/g, 'x'],
+  [/\u2070/g, '^0'],
+  [/\u2074/g, '^4'],
+  [/\u2075/g, '^5'],
+  [/\u2076/g, '^6'],
+  [/\u2077/g, '^7'],
+  [/\u2078/g, '^8'],
+  [/\u2079/g, '^9'],
+  [/\u207A/g, '^+'],
+  [/\u207B/g, '^-'],
+  [/\u2080/g, '0'],
+  [/\u2081/g, '1'],
+  [/\u2082/g, '2'],
+  [/\u2083/g, '3'],
+  [/\u2084/g, '4'],
+  [/\u2085/g, '5'],
+  [/\u2086/g, '6'],
+  [/\u2087/g, '7'],
+  [/\u2088/g, '8'],
+  [/\u2089/g, '9'],
+];
+
+export function sanitizePdfText(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  let text = String(value);
+  for (const [pattern, replacement] of PDF_CHAR_REPLACEMENTS) {
+    text = text.replace(pattern, replacement);
+  }
+  let out = '';
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0d ||
+      (code >= 0x20 && code <= 0x7e) ||
+      (code >= 0xa0 && code <= 0xff) ||
+      WINANSI_EXTRA_CODEPOINTS.has(code)
+    ) {
+      out += ch;
+    } else if (code <= 0xffff) {
+      out += '?';
+    }
+  }
+  return out;
+}
+
+export interface CenturyGothicFontPack {
+  regular: string;
+  bold: string;
+  italic: string;
+  bolditalic: string;
+}
+
+let cachedCenturyGothicFonts: CenturyGothicFontPack | null = null;
+let fontLoadPromise: Promise<CenturyGothicFontPack | null> | null = null;
+
+export async function loadCenturyGothicFonts(): Promise<CenturyGothicFontPack | null> {
+  if (cachedCenturyGothicFonts) return cachedCenturyGothicFonts;
+  if (fontLoadPromise) return fontLoadPromise;
+
+  fontLoadPromise = (async () => {
+    try {
+      const { CENTURY_GOTHIC_FONTS } = await import('./centuryGothicFontData');
+      cachedCenturyGothicFonts = CENTURY_GOTHIC_FONTS;
+      return cachedCenturyGothicFonts;
+    } catch {
+      fontLoadPromise = null;
+      return null;
+    }
+  })();
+
+  return fontLoadPromise;
+}
+
+function createPdfDocument(
+  options?: ConstructorParameters<typeof jsPDF>[0],
+  fonts?: CenturyGothicFontPack | null
+): jsPDF {
+  const doc = new jsPDF(options);
+
+  if (fonts?.regular) {
+    try {
+      doc.addFileToVFS('GOTHIC.TTF', fonts.regular);
+      doc.addFont('GOTHIC.TTF', 'CenturyGothic', 'normal');
+      doc.addFileToVFS('GOTHICB.TTF', fonts.bold);
+      doc.addFont('GOTHICB.TTF', 'CenturyGothic', 'bold');
+      doc.addFileToVFS('GOTHICI.TTF', fonts.italic);
+      doc.addFont('GOTHICI.TTF', 'CenturyGothic', 'italic');
+      doc.addFileToVFS('GOTHICBI.TTF', fonts.bolditalic);
+      doc.addFont('GOTHICBI.TTF', 'CenturyGothic', 'bolditalic');
+
+      const hasAllUnicodeMetadata = (['normal', 'bold', 'italic', 'bolditalic'] as const).every(
+        (style) => Boolean((doc.getFont('CenturyGothic', style) as any)?.metadata?.Unicode)
+      );
+
+      if (hasAllUnicodeMetadata) {
+        const origSetFont = doc.setFont.bind(doc);
+        doc.setFont = ((_fontName?: string, fontStyle?: string, fontWeight?: string | number) => {
+          const style = (fontStyle || 'normal').toLowerCase();
+          const normStyle =
+            style === 'bold' || style === 'italic' || style === 'bolditalic'
+              ? style
+              : style === 'oblique'
+              ? 'italic'
+              : style === 'boldoblique'
+              ? 'bolditalic'
+              : 'normal';
+          return origSetFont('CenturyGothic', normStyle, fontWeight);
+        }) as typeof doc.setFont;
+
+        origSetFont('CenturyGothic', 'normal');
+      } else {
+        doc.setFont('helvetica', 'normal');
+      }
+    } catch {
+      doc.setFont('helvetica', 'normal');
+    }
+  }
+
+  const origText = doc.text.bind(doc);
+  doc.text = ((text: string | string[], x: number, y: number, opts?: any, transform?: any) => {
+    const safe = Array.isArray(text)
+      ? text.map((line) => sanitizePdfText(line))
+      : sanitizePdfText(text);
+    return origText(safe, x, y, opts, transform);
+  }) as typeof doc.text;
+
+  const origSplit = doc.splitTextToSize.bind(doc);
+  doc.splitTextToSize = ((text: string, maxlen: number, opts?: any) => {
+    return origSplit(sanitizePdfText(text), maxlen, opts);
+  }) as typeof doc.splitTextToSize;
+
+  const origTextWidth = doc.getTextWidth.bind(doc);
+  doc.getTextWidth = ((text: string) => {
+    return origTextWidth(sanitizePdfText(text));
+  }) as typeof doc.getTextWidth;
+
+  const origUnitWidth = doc.getStringUnitWidth.bind(doc);
+  doc.getStringUnitWidth = ((text: string, opts?: any) => {
+    return origUnitWidth(sanitizePdfText(text), opts);
+  }) as typeof doc.getStringUnitWidth;
+
+  return doc;
+}
+
 // Helper: Format date/time
 function formatDateTime(value?: string | null): string {
   if (!value) return 'N/A';

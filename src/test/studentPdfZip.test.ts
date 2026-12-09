@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import JSZip from 'jszip';
 import { exportAllStudentsBreakdownZip, exportStudentBreakdownPdf } from '@/lib/pdfUtils';
 import { Exam, Candidate, ExamResult, ExamAttempt } from '@/lib/types';
@@ -137,7 +139,16 @@ describe('Individual Student PDF & All-Students ZIP Export', () => {
     });
     URL.revokeObjectURL = vi.fn();
 
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })));
+    // Simulate an SPA server returning 200 HTML fallback for static fetches;
+    // bundled Century Gothic fonts must still load cleanly without throwing.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        blob: async () => new Blob(['<!doctype html><html></html>'], { type: 'text/html' }),
+        arrayBuffer: async () => new TextEncoder().encode('<!doctype html><html></html>').buffer,
+      }))
+    );
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   });
 
