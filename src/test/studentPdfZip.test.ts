@@ -1,6 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import fs from 'node:fs';
-import path from 'node:path';
 import JSZip from 'jszip';
 import ExcelJS from 'exceljs';
 import { jsPDF } from 'jspdf';
@@ -153,22 +151,15 @@ describe('Individual Student PDF & All-Students ZIP Export', () => {
     });
     URL.revokeObjectURL = vi.fn();
 
+    // Simulate an SPA server returning 200 HTML fallback for static fetches;
+    // bundled Century Gothic fonts must still load cleanly without throwing.
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.startsWith('/fonts/')) {
-          const fontPath = path.join(process.cwd(), 'public', url.replace(/^\//, ''));
-          if (fs.existsSync(fontPath)) {
-            const buf = fs.readFileSync(fontPath);
-            return {
-              ok: true,
-              arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
-            };
-          }
-        }
-        return { ok: false };
-      })
+      vi.fn(async () => ({
+        ok: true,
+        blob: async () => new Blob(['<!doctype html><html></html>'], { type: 'text/html' }),
+        arrayBuffer: async () => new TextEncoder().encode('<!doctype html><html></html>').buffer,
+      }))
     );
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   });

@@ -118,51 +118,19 @@ export interface CenturyGothicFontPack {
 let cachedCenturyGothicFonts: CenturyGothicFontPack | null = null;
 let fontLoadPromise: Promise<CenturyGothicFontPack | null> | null = null;
 
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
-}
-
-async function fetchFontBase64(url: string): Promise<string | null> {
-  try {
-    const response = await fetch(url);
-    if (!response.ok) return null;
-    const buffer = await response.arrayBuffer();
-    return arrayBufferToBase64(buffer);
-  } catch {
-    return null;
-  }
-}
-
 export async function loadCenturyGothicFonts(): Promise<CenturyGothicFontPack | null> {
   if (cachedCenturyGothicFonts) return cachedCenturyGothicFonts;
   if (fontLoadPromise) return fontLoadPromise;
 
   fontLoadPromise = (async () => {
-    const [regular, bold, italic, bolditalic] = await Promise.all([
-      fetchFontBase64('/fonts/GOTHIC.TTF'),
-      fetchFontBase64('/fonts/GOTHICB.TTF'),
-      fetchFontBase64('/fonts/GOTHICI.TTF'),
-      fetchFontBase64('/fonts/GOTHICBI.TTF'),
-    ]);
-
-    if (!regular) {
+    try {
+      const { CENTURY_GOTHIC_FONTS } = await import('./centuryGothicFontData');
+      cachedCenturyGothicFonts = CENTURY_GOTHIC_FONTS;
+      return cachedCenturyGothicFonts;
+    } catch {
       fontLoadPromise = null;
       return null;
     }
-
-    cachedCenturyGothicFonts = {
-      regular,
-      bold: bold || regular,
-      italic: italic || regular,
-      bolditalic: bolditalic || bold || italic || regular,
-    };
-    return cachedCenturyGothicFonts;
   })();
 
   return fontLoadPromise;
@@ -175,30 +143,42 @@ function createPdfDocument(
   const doc = new jsPDF(options);
 
   if (fonts?.regular) {
-    doc.addFileToVFS('GOTHIC.TTF', fonts.regular);
-    doc.addFont('GOTHIC.TTF', 'CenturyGothic', 'normal');
-    doc.addFileToVFS('GOTHICB.TTF', fonts.bold);
-    doc.addFont('GOTHICB.TTF', 'CenturyGothic', 'bold');
-    doc.addFileToVFS('GOTHICI.TTF', fonts.italic);
-    doc.addFont('GOTHICI.TTF', 'CenturyGothic', 'italic');
-    doc.addFileToVFS('GOTHICBI.TTF', fonts.bolditalic);
-    doc.addFont('GOTHICBI.TTF', 'CenturyGothic', 'bolditalic');
+    try {
+      doc.addFileToVFS('GOTHIC.TTF', fonts.regular);
+      doc.addFont('GOTHIC.TTF', 'CenturyGothic', 'normal');
+      doc.addFileToVFS('GOTHICB.TTF', fonts.bold);
+      doc.addFont('GOTHICB.TTF', 'CenturyGothic', 'bold');
+      doc.addFileToVFS('GOTHICI.TTF', fonts.italic);
+      doc.addFont('GOTHICI.TTF', 'CenturyGothic', 'italic');
+      doc.addFileToVFS('GOTHICBI.TTF', fonts.bolditalic);
+      doc.addFont('GOTHICBI.TTF', 'CenturyGothic', 'bolditalic');
 
-    const origSetFont = doc.setFont.bind(doc);
-    doc.setFont = ((_fontName?: string, fontStyle?: string, fontWeight?: string | number) => {
-      const style = (fontStyle || 'normal').toLowerCase();
-      const normStyle =
-        style === 'bold' || style === 'italic' || style === 'bolditalic'
-          ? style
-          : style === 'oblique'
-          ? 'italic'
-          : style === 'boldoblique'
-          ? 'bolditalic'
-          : 'normal';
-      return origSetFont('CenturyGothic', normStyle, fontWeight);
-    }) as typeof doc.setFont;
+      const hasAllUnicodeMetadata = (['normal', 'bold', 'italic', 'bolditalic'] as const).every(
+        (style) => Boolean((doc.getFont('CenturyGothic', style) as any)?.metadata?.Unicode)
+      );
 
-    origSetFont('CenturyGothic', 'normal');
+      if (hasAllUnicodeMetadata) {
+        const origSetFont = doc.setFont.bind(doc);
+        doc.setFont = ((_fontName?: string, fontStyle?: string, fontWeight?: string | number) => {
+          const style = (fontStyle || 'normal').toLowerCase();
+          const normStyle =
+            style === 'bold' || style === 'italic' || style === 'bolditalic'
+              ? style
+              : style === 'oblique'
+              ? 'italic'
+              : style === 'boldoblique'
+              ? 'bolditalic'
+              : 'normal';
+          return origSetFont('CenturyGothic', normStyle, fontWeight);
+        }) as typeof doc.setFont;
+
+        origSetFont('CenturyGothic', 'normal');
+      } else {
+        doc.setFont('helvetica', 'normal');
+      }
+    } catch {
+      doc.setFont('helvetica', 'normal');
+    }
   }
 
   const origText = doc.text.bind(doc);
@@ -269,6 +249,7 @@ async function getLogoDataUrl(): Promise<string | null> {
     }
     if (!response.ok) return null;
     const blob = await response.blob();
+    if (blob.type && !blob.type.startsWith('image/')) return null;
     return new Promise((resolve) => {
       const reader = new FileReader();
       reader.onloadend = () => resolve(reader.result as string);
