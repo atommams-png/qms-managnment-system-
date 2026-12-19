@@ -3,6 +3,12 @@
 // ============================================================
 
 import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
 dotenv.config();
 
 /**
@@ -53,25 +59,28 @@ export async function gradeCandidateAnswer({
 }) {
   const normalizedMaxMarks = Number(maxMarks) || 1;
 
-  if (!apiKey) {
+  const normalizedApiKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+
+  if (!normalizedApiKey) {
     console.warn('[AI Grading] GEMINI_API_KEY not configured. Marking evaluation as pending.');
     return {
       score: 0,
       maxMarks: normalizedMaxMarks,
       percentage: 0,
       transcript: audioAnswer ? '[Audio answer recorded - Pending AI evaluation]' : '',
-      feedback: 'Evaluation pending. Configure GEMINI_API_KEY in backend/.env to enable automated grading.',
+      feedback: 'Evaluation pending. Configure GEMINI_API_KEY in backend/.env or production environment variables to enable automated grading.',
       evaluationStatus: 'pending',
       evaluatedAt: new Date().toISOString()
     };
   }
 
   const candidateModels = Array.from(new Set([
-    process.env.GEMINI_MODEL,
+    process.env.GEMINI_MODEL?.trim(),
     'gemini-flash-lite-latest',
-    'gemini-3.8-flash',
-    'gemini-flash-latest',
-    'gemini-pro-latest'
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+    'gemini-flash-latest'
   ].filter(Boolean)));
 
   const isAudioResponse = questionType === 'text-audio' || questionType === 'audio-audio';
@@ -179,7 +188,7 @@ Respond ONLY with a JSON object adhering to this schema:
 
     for (const testModel of candidateModels) {
       try {
-        const testUrl = `https://generativelanguage.googleapis.com/v1beta/models/${testModel}:generateContent?key=${apiKey}`;
+        const testUrl = `https://generativelanguage.googleapis.com/v1beta/models/${testModel}:generateContent?key=${encodeURIComponent(normalizedApiKey)}`;
         const res = await fetch(testUrl, {
           method: 'POST',
           headers: {
@@ -223,12 +232,25 @@ Respond ONLY with a JSON object adhering to this schema:
 
     if (!response || !response.ok) {
       console.error('[AI Grading] All Gemini models failed. Last error:', lastError);
+      let conciseError = 'API request failed';
+      if (lastError) {
+        try {
+          const colonIdx = String(lastError).indexOf(':');
+          const statusPart = colonIdx > -1 ? String(lastError).slice(0, colonIdx).trim() : '';
+          const bodyPart = colonIdx > -1 ? String(lastError).slice(colonIdx + 1).trim() : String(lastError);
+          const parsedErr = JSON.parse(bodyPart);
+          const apiMsg = parsedErr?.error?.message || bodyPart;
+          conciseError = statusPart ? `HTTP ${statusPart}: ${apiMsg}` : apiMsg;
+        } catch {
+          conciseError = String(lastError).slice(0, 180);
+        }
+      }
       return {
         score: 0,
         maxMarks: normalizedMaxMarks,
         percentage: 0,
         transcript: isAudioResponse ? '[Speech recorded - Evaluation server busy]' : '',
-        feedback: `AI evaluation error. Instructor can review manually or re-trigger grading.`,
+        feedback: `AI evaluation error (${conciseError}). Instructor can review manually or re-trigger grading.`,
         evaluationStatus: 'failed',
         evaluatedAt: new Date().toISOString()
       };

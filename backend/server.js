@@ -18,11 +18,11 @@ import candidateRoutes from './routes/candidates.js';
 import attemptRoutes from './routes/attempts.js';
 import resultRoutes from './routes/results.js';
 
-// Load environment variables
-dotenv.config();
-
+// Load environment variables (explicitly resolve backend/.env regardless of process cwd)
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+dotenv.config({ path: path.resolve(__dirname, '.env') });
+dotenv.config();
 const distPath = path.resolve(__dirname, '../dist');
 
 const app = express();
@@ -92,6 +92,8 @@ app.get('/api/health', async (req, res) => {
     res.json({
       status: 'ok',
       database: 'connected',
+      aiGradingConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
+      aiModel: process.env.GEMINI_MODEL || 'gemini-flash-lite-latest',
       uptimeSeconds: Math.round(process.uptime()),
       pid: process.pid,
       memoryUsageMB: Math.round(process.memoryUsage().heapUsed / 1024 / 1024),

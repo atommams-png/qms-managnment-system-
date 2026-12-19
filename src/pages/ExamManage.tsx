@@ -3256,7 +3256,16 @@ const ExamManage = () => {
                             try {
                               const res = await gradeAttemptWithAI(selectedCandidateForQAnalysis.attempt.id);
                               if (res.success) {
-                                toast.success('AI grading completed successfully!', { id: toastId });
+                                const summary = res.data?.gradingSummary;
+                                if (summary && summary.evaluatedCount === 0 && (summary.failedCount > 0 || summary.pendingCount > 0)) {
+                                  toast.error(res.message || summary.lastError || 'AI grading could not evaluate responses.', { id: toastId });
+                                } else if (summary && (summary.failedCount > 0 || summary.pendingCount > 0)) {
+                                  toast.warning(res.message || 'Some responses could not be evaluated by AI.', { id: toastId });
+                                } else if (summary && summary.evaluatedCount === 0 && summary.skippedCount > 0) {
+                                  toast.info(res.message || 'No submitted voice or text responses found to grade.', { id: toastId });
+                                } else {
+                                  toast.success('AI grading completed successfully!', { id: toastId });
+                                }
                                 await refresh(true);
                                 const updatedAttempts = await getAttempts(id || '');
                                 const updatedAttempt = updatedAttempts.find(a => a.id === selectedCandidateForQAnalysis.attempt?.id);
@@ -3327,19 +3336,25 @@ const ExamManage = () => {
                     exam.questions.map((q, idx) => {
                       const ans = selectedCandidateForQAnalysis.attempt?.answers.find(a => a.questionId === q.id);
                       const isAudioQuestion = ['text-audio', 'audio-text', 'audio-audio'].includes(q.type);
+                      const hasAudioAnswer = Boolean(ans?.audioAnswer && String(ans.audioAnswer).trim());
+                      const hasTextAnswer = Boolean(ans?.textAnswer && String(ans.textAnswer).trim());
+                      const evalStatus = ans?.evaluation?.evaluationStatus;
                       const hasCandidateAnswer = isAudioQuestion
-                        ? Boolean(ans?.audioAnswer || ans?.textAnswer || ans?.evaluation)
+                        ? (hasAudioAnswer || hasTextAnswer || evalStatus === 'manual')
                         : (ans !== undefined && ans.selectedAnswer !== null && ans.selectedAnswer !== undefined);
 
                       const evalScore = ans?.evaluation?.score !== undefined ? Number(ans.evaluation.score) : null;
+                      const isAudioEvaluated = isAudioQuestion && evalScore !== null && (evalStatus === 'evaluated' || evalStatus === 'manual');
+                      const isAudioPending = isAudioQuestion && hasCandidateAnswer && (!ans?.evaluation || evalStatus === 'pending');
+                      const isAudioFailed = isAudioQuestion && hasCandidateAnswer && evalStatus === 'failed';
                       const isCorrect = isAudioQuestion
-                        ? (evalScore !== null && evalScore >= (q.marks || 1) * 0.5)
+                        ? (isAudioEvaluated && evalScore! >= (q.marks || 1) * 0.5)
                         : (hasCandidateAnswer && ans?.selectedAnswer === q.correctAnswer);
                       const isWrong = isAudioQuestion
-                        ? (evalScore !== null && evalScore < (q.marks || 1) * 0.5)
+                        ? (isAudioEvaluated && evalScore! < (q.marks || 1) * 0.5)
                         : (hasCandidateAnswer && ans?.selectedAnswer !== q.correctAnswer);
                       const earnedMarks = isAudioQuestion
-                        ? (evalScore !== null ? evalScore : 0)
+                        ? (isAudioEvaluated ? evalScore! : 0)
                         : (isCorrect ? (q.marks || 1) : isWrong ? -(q.negativeMarks ?? exam.settings?.negativeMarks ?? 0) : 0);
 
                       return (
@@ -3350,6 +3365,8 @@ const ExamManage = () => {
                               ? 'border-emerald-300 ring-1 ring-emerald-200/50'
                               : isWrong
                               ? 'border-rose-300 ring-1 ring-rose-200/50'
+                              : isAudioPending || isAudioFailed
+                              ? 'border-amber-300 ring-1 ring-amber-200/50'
                               : 'border-gray-200'
                           }`}
                         >
@@ -3392,6 +3409,14 @@ const ExamManage = () => {
                               ) : isWrong ? (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-600 text-white">
                                   <XCircle className="h-3 w-3" /> Wrong ({earnedMarks})
+                                </span>
+                              ) : isAudioFailed ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                                  <AlertTriangle className="h-3 w-3" /> AI Eval Failed (0)
+                                </span>
+                              ) : isAudioPending ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                                  <Bot className="h-3 w-3" /> Pending AI (0)
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-gray-200 text-gray-700">
@@ -3477,11 +3502,23 @@ const ExamManage = () => {
                               ) : null}
 
                               {/* AI Grading Breakdown */}
-                              {ans?.evaluation ? (
-                                <div className="p-3 bg-purple-50/70 rounded-lg border border-purple-200 space-y-2 text-xs text-purple-950">
+                              {!hasCandidateAnswer ? (
+                                <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200 text-xs text-slate-600 italic">
+                                  Question skipped — no voice or written response submitted to evaluate.
+                                </div>
+                              ) : ans?.evaluation ? (
+                                <div className={`p-3 rounded-lg border space-y-2 text-xs ${
+                                  evalStatus === 'failed' || evalStatus === 'pending'
+                                    ? 'bg-amber-50/80 border-amber-200 text-amber-950'
+                                    : 'bg-purple-50/70 border-purple-200 text-purple-950'
+                                }`}>
                                   <div className="flex items-center justify-between font-bold">
-                                    <span className="flex items-center gap-1 text-purple-900">
-                                      <Bot className="h-4 w-4 text-purple-600" />
+                                    <span className={`flex items-center gap-1 ${
+                                      evalStatus === 'failed' || evalStatus === 'pending' ? 'text-amber-900' : 'text-purple-900'
+                                    }`}>
+                                      <Bot className={`h-4 w-4 ${
+                                        evalStatus === 'failed' || evalStatus === 'pending' ? 'text-amber-600' : 'text-purple-600'
+                                      }`} />
                                       Gemini AI Evaluation ({ans.evaluation.evaluationStatus})
                                     </span>
                                     <Badge variant="secondary" className="bg-purple-200/80 text-purple-900 font-bold">

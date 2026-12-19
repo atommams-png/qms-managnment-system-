@@ -480,12 +480,17 @@ router.post('/:id/submit', async (req, res) => {
             }
           }
 
-          const qScore = answer.evaluation?.score !== undefined ? Number(answer.evaluation.score) : 0;
-          obtainedMarks += qScore;
-          if (qScore >= questionMarks * 0.5) {
-            correct++;
+          const evalStatus = answer.evaluation?.evaluationStatus;
+          if (evalStatus === 'evaluated' || evalStatus === 'manual') {
+            const qScore = answer.evaluation?.score !== undefined ? Number(answer.evaluation.score) : 0;
+            obtainedMarks += qScore;
+            if (qScore >= questionMarks * 0.5) {
+              correct++;
+            } else {
+              wrong++;
+            }
           } else {
-            wrong++;
+            unanswered++;
           }
         }
       } else {
@@ -701,12 +706,17 @@ export async function autoSubmitExpiredAttempts(examId, tzOffsetMinutes) {
                 }
               }
 
-              const qScore = ans.evaluation?.score !== undefined ? Number(ans.evaluation.score) : 0;
-              obtainedMarks += qScore;
-              if (qScore >= qMarks * 0.5) {
-                correct++;
+              const evalStatus = ans.evaluation?.evaluationStatus;
+              if (evalStatus === 'evaluated' || evalStatus === 'manual') {
+                const qScore = ans.evaluation?.score !== undefined ? Number(ans.evaluation.score) : 0;
+                obtainedMarks += qScore;
+                if (qScore >= qMarks * 0.5) {
+                  correct++;
+                } else {
+                  wrong++;
+                }
               } else {
-                wrong++;
+                unanswered++;
               }
             }
           } else {
@@ -891,6 +901,11 @@ router.post('/:id/grade-ai', async (req, res) => {
     let correct = 0, wrong = 0, unanswered = 0;
     let totalMarks = 0;
     let obtainedMarks = 0;
+    let evaluatedCount = 0;
+    let pendingCount = 0;
+    let failedCount = 0;
+    let skippedCount = 0;
+    let lastAiError = null;
 
     for (const question of questions) {
       const questionMarks = Number(question.marks ?? defaultMarks) || defaultMarks;
@@ -909,23 +924,39 @@ router.post('/:id/grade-ai', async (req, res) => {
 
         if (!answer || (!hasSpoken && !hasWritten)) {
           unanswered++;
+          skippedCount++;
         } else {
-          const evalRes = await gradeCandidateAnswer({
-            questionType: question.type,
-            questionText: question.text,
-            modelAnswer: question.model_answer,
-            maxMarks: questionMarks,
-            audioAnswer: answer.audioAnswer,
-            textAnswer: answer.textAnswer
-          });
-          answer.evaluation = evalRes;
+          let evalRes = answer.evaluation;
+          if (evalRes?.evaluationStatus !== 'manual') {
+            evalRes = await gradeCandidateAnswer({
+              questionType: question.type,
+              questionText: question.text,
+              modelAnswer: question.model_answer,
+              maxMarks: questionMarks,
+              audioAnswer: answer.audioAnswer,
+              textAnswer: answer.textAnswer
+            });
+            answer.evaluation = evalRes;
+          }
 
-          const qScore = Number(evalRes.score) || 0;
-          obtainedMarks += qScore;
-          if (qScore >= questionMarks * 0.5) {
-            correct++;
+          const evalStatus = evalRes?.evaluationStatus;
+          if (evalStatus === 'evaluated' || evalStatus === 'manual') {
+            evaluatedCount++;
+            const qScore = Number(evalRes.score) || 0;
+            obtainedMarks += qScore;
+            if (qScore >= questionMarks * 0.5) {
+              correct++;
+            } else {
+              wrong++;
+            }
+          } else if (evalStatus === 'failed') {
+            failedCount++;
+            unanswered++;
+            lastAiError = evalRes?.feedback || 'AI evaluation failed';
           } else {
-            wrong++;
+            pendingCount++;
+            unanswered++;
+            lastAiError = evalRes?.feedback || 'GEMINI_API_KEY not configured';
           }
         }
       } else {
@@ -973,6 +1004,17 @@ router.post('/:id/grade-ai', async (req, res) => {
 
     await connection.commit();
 
+    const statusMessage =
+      pendingCount > 0 && evaluatedCount === 0
+        ? 'AI grading pending: GEMINI_API_KEY is not configured in backend environment.'
+        : failedCount > 0 && evaluatedCount === 0
+        ? `AI grading failed: ${lastAiError || 'Gemini API request failed'}`
+        : failedCount > 0 || pendingCount > 0
+        ? `Partially graded (${evaluatedCount} evaluated, ${failedCount} failed, ${pendingCount} pending).`
+        : evaluatedCount === 0 && skippedCount > 0
+        ? 'No submitted voice or text responses found to grade.'
+        : 'AI grading completed successfully';
+
     res.json({
       success: true,
       data: {
@@ -984,9 +1026,16 @@ router.post('/:id/grade-ai', async (req, res) => {
         totalMarks,
         obtainedMarks,
         percentage,
-        answers
+        answers,
+        gradingSummary: {
+          evaluatedCount,
+          pendingCount,
+          failedCount,
+          skippedCount,
+          lastError: lastAiError
+        }
       },
-      message: 'AI grading completed successfully'
+      message: statusMessage
     });
   } catch (error) {
     if (connection) await connection.rollback();

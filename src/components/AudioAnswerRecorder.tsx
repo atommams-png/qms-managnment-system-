@@ -1,6 +1,11 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
 import { Button } from '@/components/ui/button';
 import { Mic, Square, Play, Pause, RotateCcw, CheckCircle2, AlertCircle, AlertTriangle, Settings2, Radio, Sparkles } from 'lucide-react';
+
+export interface AudioAnswerRecorderHandle {
+  isRecording: () => boolean;
+  stopAndSave: () => Promise<{ audioBase64: string; durationSeconds: number } | null>;
+}
 
 interface AudioAnswerRecorderProps {
   maxDurationSeconds?: number;
@@ -13,7 +18,7 @@ interface AudioAnswerRecorderProps {
   onAttemptStart?: (newCount: number) => void;
 }
 
-export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
+export const AudioAnswerRecorder = forwardRef<AudioAnswerRecorderHandle, AudioAnswerRecorderProps>(({
   maxDurationSeconds = 60,
   existingAudio,
   onAnswer,
@@ -22,7 +27,7 @@ export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
   maxAttempts,
   attemptCount,
   onAttemptStart
-}) => {
+}, ref) => {
   const [isRecording, setIsRecording] = useState(false);
   const [internalAttemptCount, setInternalAttemptCount] = useState(attemptCount ?? 0);
   const [timeLeft, setTimeLeft] = useState(maxDurationSeconds);
@@ -52,6 +57,9 @@ export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const pendingSaveResolverRef = useRef<((val: { audioBase64: string; durationSeconds: number } | null) => void) | null>(null);
+  const isRecordingRef = useRef(false);
+  isRecordingRef.current = isRecording;
 
   useEffect(() => {
     setTimeLeft(maxDurationSeconds);
@@ -110,11 +118,20 @@ export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
   useEffect(() => {
     return () => {
       cleanupAudio();
+      if (pendingSaveResolverRef.current) {
+        pendingSaveResolverRef.current(null);
+        pendingSaveResolverRef.current = null;
+      }
+    };
+  }, [cleanupAudio]);
+
+  useEffect(() => {
+    return () => {
       if (localBlobUrl) {
         URL.revokeObjectURL(localBlobUrl);
       }
     };
-  }, [cleanupAudio, localBlobUrl]);
+  }, [localBlobUrl]);
 
   const formatTime = (secs: number) => {
     if (isNaN(secs) || secs < 0) return '0:00';
@@ -289,6 +306,16 @@ export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
         reader.onloadend = () => {
           const base64Audio = reader.result as string;
           onAnswer(base64Audio, durationSec);
+          if (pendingSaveResolverRef.current) {
+            pendingSaveResolverRef.current({ audioBase64: base64Audio, durationSeconds: durationSec });
+            pendingSaveResolverRef.current = null;
+          }
+        };
+        reader.onerror = () => {
+          if (pendingSaveResolverRef.current) {
+            pendingSaveResolverRef.current(null);
+            pendingSaveResolverRef.current = null;
+          }
         };
         reader.readAsDataURL(audioBlob);
 
@@ -349,6 +376,30 @@ export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
     }
     setIsRecording(false);
   };
+
+  useImperativeHandle(ref, () => ({
+    isRecording: () => isRecordingRef.current || mediaRecorderRef.current?.state === 'recording',
+    stopAndSave: () => {
+      if (!isRecordingRef.current && mediaRecorderRef.current?.state !== 'recording') {
+        return Promise.resolve(null);
+      }
+      return new Promise((resolve) => {
+        const timeoutId = setTimeout(() => {
+          if (pendingSaveResolverRef.current) {
+            pendingSaveResolverRef.current(null);
+            pendingSaveResolverRef.current = null;
+          }
+        }, 4000);
+
+        pendingSaveResolverRef.current = (result) => {
+          clearTimeout(timeoutId);
+          resolve(result);
+        };
+
+        stopRecording();
+      });
+    }
+  }), []);
 
   const togglePlay = () => {
     if (!audioPlayerRef.current) return;
@@ -653,4 +704,6 @@ export const AudioAnswerRecorder: React.FC<AudioAnswerRecorderProps> = ({
       )}
     </div>
   );
-};
+});
+
+AudioAnswerRecorder.displayName = 'AudioAnswerRecorder';

@@ -15,7 +15,7 @@ import { detectDeviceAsync, DeviceInfo } from '@/lib/deviceDetector';
 import DeviceBadge from '@/components/DeviceBadge';
 import { FormattedQuestionText, FormattedOptionText } from '@/components/FormattedQuestionText';
 import { QuestionAudioPlayer } from '@/components/QuestionAudioPlayer';
-import { AudioAnswerRecorder } from '@/components/AudioAnswerRecorder';
+import { AudioAnswerRecorder, AudioAnswerRecorderHandle } from '@/components/AudioAnswerRecorder';
 
 const TakeExam = () => {
   const { code } = useParams<{ code: string }>();
@@ -47,6 +47,35 @@ const TakeExam = () => {
   const questionTimesRef = useRef<Record<string, number>>({});
   const questionEnteredAtRef = useRef<number>(Date.now());
   const autoSaveTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const audioRecorderRef = useRef<AudioAnswerRecorderHandle | null>(null);
+  const answersRef = useRef<CandidateAnswer[]>(answers);
+  answersRef.current = answers;
+
+  const flushActiveAudioRecording = useCallback(async (): Promise<CandidateAnswer[]> => {
+    const currentList = answersRef.current;
+    const currentQuestion = questions[currentQ];
+    if (!currentQuestion || !audioRecorderRef.current?.isRecording()) {
+      return currentList;
+    }
+
+    const saved = await audioRecorderRef.current.stopAndSave();
+    if (!saved?.audioBase64) {
+      return answersRef.current;
+    }
+
+    const nextAnswers = answersRef.current.map(a =>
+      a.questionId === currentQuestion.id
+        ? {
+            ...a,
+            selectedAnswer: 0,
+            audioAnswer: saved.audioBase64,
+            audioDurationSeconds: saved.durationSeconds
+          }
+        : a
+    );
+    answersRef.current = nextAnswers;
+    return nextAnswers;
+  }, [questions, currentQ]);
 
   // Local storage backup key for crash/reload resilience
   const storageKey = candidateId && examId ? `exam_progress_${examId}_${candidateId}` : '';
@@ -77,8 +106,9 @@ const TakeExam = () => {
     }
 
     try {
+      const latestAnswers = await flushActiveAudioRecording();
       // Sanitize answers to only include safe, serializable fields
-      const answersWithTime = answers.map(a => sanitizeAnswerForApi(a, true));
+      const answersWithTime = latestAnswers.map(a => sanitizeAnswerForApi(a, true));
 
       // Quick debug: log answers shape to catch any accidental DOM / event objects
       // (remove this log after debugging in development)
@@ -123,7 +153,7 @@ const TakeExam = () => {
       toast.error('Error submitting exam');
       setSubmitted(false);
     }
-  }, [answers, submitted, navigate, code, questions, currentQ, storageKey]);
+  }, [answers, submitted, navigate, code, questions, currentQ, storageKey, flushActiveAudioRecording]);
 
   // Auto-scroll the active question button into view inside the sliding navigator
   useEffect(() => {
@@ -358,8 +388,10 @@ const TakeExam = () => {
     };
   }, [exam, submitted, alertTimeoutId]);
 
-  const navigateToQuestion = (targetIndex: number) => {
+  const navigateToQuestion = async (targetIndex: number) => {
     if (targetIndex < 0 || targetIndex >= questions.length || targetIndex === currentQ) return;
+
+    await flushActiveAudioRecording();
 
     const currentQuestionId = questions[currentQ]?.id;
     if (currentQuestionId) {
@@ -902,6 +934,7 @@ const TakeExam = () => {
               {/* Spoken Voice Answer Recorder for text-audio and audio-audio */}
               {(q.type === 'text-audio' || q.type === 'audio-audio') && (
                 <AudioAnswerRecorder
+                  ref={audioRecorderRef}
                   key={`audio-answer-${q.id}`}
                   maxDurationSeconds={q.maxDuration || 60}
                   existingAudio={answers[currentQ]?.audioAnswer}

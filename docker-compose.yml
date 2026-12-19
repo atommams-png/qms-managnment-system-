@@ -56,6 +56,8 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-12345}
       DB_NAME: ${DB_NAME:-railway}
       DB_POOL_LIMIT: 35
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-flash-lite-latest}
     ports:
       - "5001:5001"
     deploy:
