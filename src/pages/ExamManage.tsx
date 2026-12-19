@@ -3219,19 +3219,35 @@ const ExamManage = () => {
                   </div>
 
                   {/* Summary metric chips */}
+                  {(() => {
+                    const attemptAnswers = selectedCandidateForQAnalysis.attempt?.answers || [];
+                    const pendingAiCount = (exam?.questions || []).filter((q) => {
+                      if (!['text-audio', 'audio-text', 'audio-audio'].includes(q.type)) return false;
+                      const ans = attemptAnswers.find(a => a.questionId === q.id);
+                      const hasResp = Boolean((ans?.audioAnswer && String(ans.audioAnswer).trim()) || (ans?.textAnswer && String(ans.textAnswer).trim()));
+                      const st = ans?.evaluation?.evaluationStatus;
+                      return hasResp && (!ans?.evaluation || st === 'pending' || st === 'failed');
+                    }).length;
+                    const correctCount = selectedCandidateForQAnalysis.result?.correctAnswers ?? 0;
+                    const wrongCount = selectedCandidateForQAnalysis.result?.wrongAnswers ?? 0;
+                    const skippedCount = exam?.questions
+                      ? Math.max(0, exam.questions.length - (correctCount + wrongCount + pendingAiCount))
+                      : 0;
+                    return (
                   <div className="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t border-gray-100 text-xs">
                     <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-100 text-emerald-800 font-bold">
-                      <CheckCircle2 className="h-3.5 w-3.5" /> Correct: {selectedCandidateForQAnalysis.result?.correctAnswers ?? 0}
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Correct: {correctCount}
                     </span>
                     <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-100 text-rose-800 font-bold">
-                      <XCircle className="h-3.5 w-3.5" /> Wrong: {selectedCandidateForQAnalysis.result?.wrongAnswers ?? 0}
+                      <XCircle className="h-3.5 w-3.5" /> Wrong: {wrongCount}
                     </span>
+                    {pendingAiCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-100 text-amber-800 font-bold">
+                        <Bot className="h-3.5 w-3.5" /> Pending AI: {pendingAiCount}
+                      </span>
+                    )}
                     <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-gray-200 text-gray-700 font-bold">
-                      <MinusCircle className="h-3.5 w-3.5" /> Skipped: {
-                        exam?.questions
-                          ? Math.max(0, exam.questions.length - ((selectedCandidateForQAnalysis.result?.correctAnswers ?? 0) + (selectedCandidateForQAnalysis.result?.wrongAnswers ?? 0)))
-                          : 0
-                      }
+                      <MinusCircle className="h-3.5 w-3.5" /> Skipped: {skippedCount}
                     </span>
                     <DeviceBadge
                       deviceLabel={selectedCandidateForQAnalysis.attempt?.deviceName || selectedCandidateForQAnalysis.candidate.deviceName}
@@ -3293,6 +3309,8 @@ const ExamManage = () => {
                       </div>
                     )}
                   </div>
+                    );
+                  })()}
 
                   {/* Custom Registration & Marks Card Details in Breakdown */}
                   {(() => {

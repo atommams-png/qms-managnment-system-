@@ -11,6 +11,7 @@ const __dirname = path.dirname(__filename);
 // Load .env for local development regardless of working directory.
 // Railway environment variables are injected automatically.
 dotenv.config({ path: path.resolve(__dirname, '.env') });
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
 dotenv.config();
 
 // ============================================================
