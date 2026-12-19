@@ -28,6 +28,7 @@ const PDF_CHAR_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\u20A8/g, 'Rs.'],
   [/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, ' '],
   [/[\u200B-\u200D\u2060\uFEFF\u00AD]/g, ''],
+  [/\r\n?|\u2028|\u2029/g, '\n'],
   [/[\u2212\u2010\u2011\u2012]/g, '-'],
   [/[\u2032\u02B9]/g, "'"],
   [/[\u2033\u02BA]/g, '"'],
@@ -110,6 +111,38 @@ export function sanitizePdfText(value: unknown): string {
 
 // Standard jsPDF built-in fonts (helvetica / courier) are used across all PDF exports
 // to avoid invalid TTF cmap crashes (No unicode cmap / metadata.Unicode undefined).
+// Wrapping text methods with sanitizePdfText prevents jsPDF from switching to UTF-16BE
+// wide-spaced rendering when encountering non-WinAnsi symbols (e.g. >=, <=, Rs., arrows).
+function createSafePdfDocument(
+  options?: ConstructorParameters<typeof jsPDF>[0]
+): jsPDF {
+  const doc = new jsPDF(options);
+
+  const origText = doc.text.bind(doc);
+  doc.text = ((text: string | string[], x: number, y: number, opts?: any, transform?: any) => {
+    const safe = Array.isArray(text)
+      ? text.map((line) => sanitizePdfText(line))
+      : sanitizePdfText(text);
+    return origText(safe, x, y, opts, transform);
+  }) as typeof doc.text;
+
+  const origSplit = doc.splitTextToSize.bind(doc);
+  doc.splitTextToSize = ((text: string, maxlen: number, opts?: any) => {
+    return origSplit(sanitizePdfText(text), maxlen, opts);
+  }) as typeof doc.splitTextToSize;
+
+  const origTextWidth = doc.getTextWidth.bind(doc);
+  doc.getTextWidth = ((text: string) => {
+    return origTextWidth(sanitizePdfText(text));
+  }) as typeof doc.getTextWidth;
+
+  const origUnitWidth = doc.getStringUnitWidth.bind(doc);
+  doc.getStringUnitWidth = ((text: string, opts?: any) => {
+    return origUnitWidth(sanitizePdfText(text), opts);
+  }) as typeof doc.getStringUnitWidth;
+
+  return doc;
+}
 
 // Helper: Format date/time
 function formatDateTime(value?: string | null): string {
@@ -1253,7 +1286,7 @@ export async function exportExamDetailedPdfReport(
   const flaggedCount = candidateResults.filter((cr) => cr.submissionStatus === 'Limit Exceeded').length;
 
   // Initialize jsPDF Document (Portrait, A4)
-  const doc = new jsPDF({
+  const doc = createSafePdfDocument({
     orientation: 'portrait',
     unit: 'mm',
     format: 'a4',
@@ -2858,7 +2891,7 @@ export async function exportQuestionPaperPdf(
   options?: { showAnswers?: boolean }
 ): Promise<void> {
   const showAnswers = options?.showAnswers ?? true;
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const doc = createSafePdfDocument({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
   const pageWidth = 210;
   const pageHeight = 297;
@@ -3007,11 +3040,11 @@ export async function exportQuestionPaperPdf(
 
     if (contentBlocks.length > 0 && contentBlocks[0].type === 'text') {
       hasFirstText = true;
-      const cleanFirst = contentBlocks[0].content.replace(/^Q?\d+[\.\:]\s*/i, '');
+      const cleanFirst = sanitizePdfText(contentBlocks[0].content).replace(/^Q?\d+[\.\:]\s*/i, '');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9.5);
       promptLines = doc.splitTextToSize(`Q${qNum}. ${cleanFirst}`, innerWidth);
-      promptH = promptLines.length * 4.0 + 1.5;
+      promptH = promptLines.length * 4.0 + 2.0;
     }
 
     // Measure Reading Passage
@@ -3046,7 +3079,7 @@ export async function exportQuestionPaperPdf(
     });
 
     // Badges Bar Height
-    const badgesH = 4.2 + 2.0;
+    const badgesH = 4.2 + 2.5;
 
     // Measure Options (2-Column Grid)
     const colGap = 3.5;
@@ -3132,7 +3165,9 @@ export async function exportQuestionPaperPdf(
       doc.text(prefixStr, innerLeft, itemY + 3.8);
 
       doc.setTextColor(15, 23, 42);
-      const line0Rest = promptLines[0].substring(prefixStr.length);
+      const line0Rest = promptLines[0].startsWith(prefixStr)
+        ? promptLines[0].slice(prefixStr.length)
+        : promptLines[0].replace(/^Q\d+\.\s*/, '');
       doc.text(line0Rest, innerLeft + prefixW, itemY + 3.8);
 
       let textY = itemY + 3.8 + 4.0;
@@ -3548,7 +3583,7 @@ function buildStudentBreakdownPdfDoc(
   attempt: ExamAttempt | undefined,
   logoDataUrl: string | null
 ): jsPDF {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const doc = createSafePdfDocument({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = 210;
   const pageHeight = 297;
   const leftMargin = 12;
@@ -4369,7 +4404,7 @@ export async function exportAdminTrackerPdf(
   fileRangeTag = 'All_Time'
 ): Promise<void> {
   const logoDataUrl = await getLogoDataUrl();
-  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const doc = createSafePdfDocument({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth(); // 297mm
   const pageHeight = doc.internal.pageSize.getHeight(); // 210mm
   const margin = 12;

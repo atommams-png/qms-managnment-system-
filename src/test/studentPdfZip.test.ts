@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { exportAllStudentsBreakdownZip, exportStudentBreakdownPdf } from '@/lib/pdfUtils';
+import { exportAllStudentsBreakdownZip, exportQuestionPaperPdf, exportStudentBreakdownPdf, sanitizePdfText } from '@/lib/pdfUtils';
 import { Exam, Candidate, ExamResult, ExamAttempt } from '@/lib/types';
 
 const mockExam: Exam = {
@@ -201,5 +201,30 @@ describe('Individual Student PDF & All-Students ZIP Export', () => {
     await expect(
       exportStudentBreakdownPdf(mockExam, mockCandidates[0], mockResults[0], mockAttempts[0])
     ).resolves.toBeUndefined();
+  });
+
+  it('sanitizes non-WinAnsi symbols and exports question paper PDF cleanly', async () => {
+    expect(sanitizePdfText("Shows 'High' if Salary ≥ ₹50,000 → Bonus")).toBe(
+      "Shows 'High' if Salary >= Rs. 50,000 -> Bonus"
+    );
+
+    const unicodeExam: Exam = {
+      ...mockExam,
+      questions: [
+        ...mockExam.questions,
+        {
+          id: 'q-unicode',
+          examId: 'exam-1',
+          type: 'mcq',
+          section: 'Excel Functions',
+          marks: 1,
+          text: "In the employee master sheet, Aanya from HR wants a column that shows 'High' if Salary ≥ ₹50,000 and 'Low' otherwise.",
+          options: ['IFS', 'VLOOKUP', 'IF', 'COUNTIF'],
+          correctAnswer: 2,
+        },
+      ],
+    };
+
+    await expect(exportQuestionPaperPdf(unicodeExam)).resolves.toBeUndefined();
   });
 });
