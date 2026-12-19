@@ -3,9 +3,10 @@ import { useNavigate } from 'react-router-dom';
 import { getAdminSession, getExams, adminLogout, toggleExamActive, deleteExam } from '@/lib/store';
 import { Exam } from '@/lib/types';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Plus, LogOut, FileText, Users, Trophy, Copy, Trash2, Eye, EyeOff, BarChart3, Calendar, RefreshCw, FileSpreadsheet } from 'lucide-react';
+import { Plus, LogOut, FileText, Users, Trophy, Copy, Trash2, Eye, EyeOff, BarChart3, Calendar, RefreshCw, FileSpreadsheet, Search, X } from 'lucide-react';
 import { toast } from 'sonner';
 import Header from '@/components/Header';
 import { parseExamScheduleDate, formatExamScheduleDateTime } from '@/lib/dateUtils';
@@ -16,6 +17,7 @@ const AdminDashboard = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'notStarted' | 'inactiveExpired'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [totalCandidates, setTotalCandidates] = useState(0);
   const [totalResults, setTotalResults] = useState(0);
   const hasLoadedRef = useRef(false);
@@ -56,13 +58,24 @@ const AdminDashboard = () => {
   };
 
   const getFilteredExams = () => {
-    if (statusFilter === 'all') return exams;
-    
+    const query = searchQuery.trim().toLowerCase();
+
     return exams.filter(exam => {
-      const status = getExamStatus(exam);
-      if (statusFilter === 'active') return status === 'active';
-      if (statusFilter === 'notStarted') return status === 'notStarted';
-      if (statusFilter === 'inactiveExpired') return status === 'inactive' || status === 'expired';
+      if (statusFilter !== 'all') {
+        const status = getExamStatus(exam);
+        if (statusFilter === 'active' && status !== 'active') return false;
+        if (statusFilter === 'notStarted' && status !== 'notStarted') return false;
+        if (statusFilter === 'inactiveExpired' && status !== 'inactive' && status !== 'expired') return false;
+      }
+
+      if (query) {
+        const name = (exam.name || '').toLowerCase();
+        const code = (exam.code || '').toLowerCase();
+        if (!name.includes(query) && !code.includes(query)) {
+          return false;
+        }
+      }
+
       return true;
     });
   };
@@ -246,40 +259,64 @@ const AdminDashboard = () => {
               </Button>
             </div>
             
-            {/* Status Filter Tabs */}
-            <div className="flex flex-wrap gap-2">
-              <Button
-                onClick={() => setStatusFilter('all')}
-                variant={statusFilter === 'all' ? 'default' : 'outline'}
-                size="sm"
-                className={statusFilter === 'all' ? 'bg-primary text-white' : ''}
-              >
-                All ({exams.length})
-              </Button>
-              <Button
-                onClick={() => setStatusFilter('active')}
-                variant={statusFilter === 'active' ? 'default' : 'outline'}
-                size="sm"
-                className={statusFilter === 'active' ? 'bg-emerald-600 text-white' : ''}
-              >
-                Active ({exams.filter(e => getExamStatus(e) === 'active').length})
-              </Button>
-              <Button
-                onClick={() => setStatusFilter('notStarted')}
-                variant={statusFilter === 'notStarted' ? 'default' : 'outline'}
-                size="sm"
-                className={statusFilter === 'notStarted' ? 'bg-amber-600 text-white' : ''}
-              >
-                Not Started ({exams.filter(e => getExamStatus(e) === 'notStarted').length})
-              </Button>
-              <Button
-                onClick={() => setStatusFilter('inactiveExpired')}
-                variant={statusFilter === 'inactiveExpired' ? 'default' : 'outline'}
-                size="sm"
-                className={statusFilter === 'inactiveExpired' ? 'bg-rose-600 text-white' : ''}
-              >
-                Inactive/Expired ({exams.filter(e => getExamStatus(e) === 'inactive' || getExamStatus(e) === 'expired').length})
-              </Button>
+            {/* Status Filter Tabs & Search Bar */}
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  onClick={() => setStatusFilter('all')}
+                  variant={statusFilter === 'all' ? 'default' : 'outline'}
+                  size="sm"
+                  className={statusFilter === 'all' ? 'bg-primary text-white' : ''}
+                >
+                  All ({exams.length})
+                </Button>
+                <Button
+                  onClick={() => setStatusFilter('active')}
+                  variant={statusFilter === 'active' ? 'default' : 'outline'}
+                  size="sm"
+                  className={statusFilter === 'active' ? 'bg-emerald-600 text-white' : ''}
+                >
+                  Active ({exams.filter(e => getExamStatus(e) === 'active').length})
+                </Button>
+                <Button
+                  onClick={() => setStatusFilter('notStarted')}
+                  variant={statusFilter === 'notStarted' ? 'default' : 'outline'}
+                  size="sm"
+                  className={statusFilter === 'notStarted' ? 'bg-amber-600 text-white' : ''}
+                >
+                  Not Started ({exams.filter(e => getExamStatus(e) === 'notStarted').length})
+                </Button>
+                <Button
+                  onClick={() => setStatusFilter('inactiveExpired')}
+                  variant={statusFilter === 'inactiveExpired' ? 'default' : 'outline'}
+                  size="sm"
+                  className={statusFilter === 'inactiveExpired' ? 'bg-rose-600 text-white' : ''}
+                >
+                  Inactive/Expired ({exams.filter(e => getExamStatus(e) === 'inactive' || getExamStatus(e) === 'expired').length})
+                </Button>
+              </div>
+
+              <div className="relative w-full md:w-80">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-emerald-600 pointer-events-none" />
+                <Input
+                  type="text"
+                  placeholder="Search exams by name or code..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="pl-9 pr-8 h-9 text-sm bg-white border-emerald-200 focus-visible:border-emerald-600"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 cursor-pointer"
+                    title="Clear search"
+                    aria-label="Clear search"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -296,8 +333,21 @@ const AdminDashboard = () => {
                 <p className="text-muted-foreground mb-4">
                   {exams.length === 0 
                     ? 'No exams found.' 
+                    : searchQuery.trim()
+                    ? `No exams found matching "${searchQuery}".`
                     : `No ${statusFilter === 'active' ? 'active' : statusFilter === 'notStarted' ? 'not started' : 'inactive/expired'} exams.`}
                 </p>
+                {searchQuery.trim() && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setSearchQuery('')}
+                    className="bg-white text-gray-800 border-gray-300 hover:bg-gray-100 focus:bg-white focus:text-gray-800"
+                  >
+                    Clear Search
+                  </Button>
+                )}
                 {exams.length === 0 && (
                   <Button className="mt-4" onClick={() => navigate('/admin/create-exam')}>
                     <Plus className="mr-1.5 h-4 w-4" /> Create Exam
